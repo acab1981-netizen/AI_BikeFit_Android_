@@ -1,4 +1,4 @@
-﻿package com.bikefit.ai.ui.screens
+package com.bikefit.ai.ui.screens
 
 import android.Manifest
 import android.content.Intent
@@ -128,6 +128,7 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
 
     val isLevelOk = kotlin.math.abs(tiltDegrees) <= 2f
     var showAngles by remember { mutableStateOf(true) }
+    LaunchedEffect(showAngles) { recorder.showAngles = showAngles }
 
     Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
         Box(Modifier.fillMaxSize()) {

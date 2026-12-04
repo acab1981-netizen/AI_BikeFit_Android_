@@ -1,4 +1,4 @@
-﻿package com.bikefit.ai.domain.analysis
+package com.bikefit.ai.domain.analysis
 
 import android.graphics.PointF
 import com.bikefit.ai.domain.math.AngleCalculator

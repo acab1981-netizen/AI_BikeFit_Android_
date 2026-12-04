@@ -1,4 +1,4 @@
-﻿package com.bikefit.ai.viewmodel
+package com.bikefit.ai.viewmodel
 
 import android.graphics.PointF
 import android.util.Log

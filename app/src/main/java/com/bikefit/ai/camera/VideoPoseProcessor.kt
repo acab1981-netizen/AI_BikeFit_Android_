@@ -1,4 +1,4 @@
-﻿package com.bikefit.ai.camera
+package com.bikefit.ai.camera
 
 import android.content.Context
 import android.graphics.Bitmap

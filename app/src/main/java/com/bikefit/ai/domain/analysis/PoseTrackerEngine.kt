@@ -99,8 +99,10 @@ class PoseTrackerEngine {
         val knee = frame.knee ?: return false
         val ankle = frame.ankle ?: return false
 
-        // Confidence thresholds
+        // Confidence thresholds: all six required joints must be reliable for ACQUISITION.
         if (confidence.shoulder < ACQUISITION_CONFIDENCE ||
+            confidence.elbow < ACQUISITION_CONFIDENCE ||
+            confidence.wrist < ACQUISITION_CONFIDENCE ||
             confidence.hip < ACQUISITION_CONFIDENCE ||
             confidence.knee < ACQUISITION_CONFIDENCE ||
             confidence.ankle < ACQUISITION_CONFIDENCE) return false

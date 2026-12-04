@@ -1,4 +1,4 @@
-﻿package com.bikefit.ai
+package com.bikefit.ai
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -135,14 +135,14 @@ class MainActivity : ComponentActivity() {
     private var poseAnalyzer: PoseAnalyzer? = null
     private var autoDetectSide = false
 
-    // Р¤Р»Р°РіРё Р¶РёР·РЅРµРЅРЅРѕРіРѕ С†РёРєР»Р°: РєР°РјРµСЂР° РґРѕР»Р¶РЅР° РІРєР»СЋС‡Р°С‚СЊСЃСЏ С‚РѕР»СЊРєРѕ РЅР° СЌРєСЂР°РЅРµ Р·Р°РјРµСЂР°.
+    // Флаги жизненного цикла: камера должна включаться только на экране замера.
     private var cameraRequested = false
     private var paused = false
     private var cameraStartToken = 0
 
     private val requestCameraPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) startCamera() else viewModel.setErrorMessage("Р Р°Р·СЂРµС€РµРЅРёРµ РЅР° РєР°РјРµСЂСѓ РЅРµ РїРѕР»СѓС‡РµРЅРѕ")
+            if (granted) startCamera() else viewModel.setErrorMessage("Разрешение на камеру не получено")
         }
 
     private val pickVideo = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -156,7 +156,7 @@ class MainActivity : ComponentActivity() {
         settings = SettingsDataStore(this)
         voice = VoiceAssistant(this)
         billing = BillingManager()
-        billing.enableFullAccessForTesting() // С‚РµСЃС‚РѕРІС‹Р№ СЂРµР¶РёРј: РїРѕР»РЅС‹Р№ РґРѕСЃС‚СѓРї Р±РµР· РїР»Р°С‚РЅРѕРіРѕ Р·Р°РјРµСЂР°
+        billing.enableFullAccessForTesting() // тестовый режим: полный доступ без платного замера
 
         viewModel = ViewModelProvider(this, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -184,7 +184,7 @@ class MainActivity : ComponentActivity() {
                     darkTheme = darkTheme,
                     onPreviewView = { view ->
                         previewView = view
-                        // Р•СЃР»Рё РєР°РјРµСЂР° РѕС‚РєСЂС‹Р»Р°СЃСЊ СЂР°РЅСЊС€Рµ AndroidView, РїСЂРѕР±СѓРµРј СЃРЅРѕРІР°, РєРѕРіРґР° Surface РіРѕС‚РѕРІ.
+                        // Если камера открылась раньше AndroidView, пробуем снова, когда Surface готов.
                         if (view != null && cameraRequested && !paused && !isFinishing && !isDestroyed &&
                             ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
                                 == PackageManager.PERMISSION_GRANTED
@@ -195,7 +195,7 @@ class MainActivity : ComponentActivity() {
                     onOpenCamera = { express -> openCamera(express) },
                     onSelectAngle = { angle ->
                         viewModel.selectAngle(angle)
-                        // РќРµ РїРµСЂРµСЃРѕР·РґР°С‘Рј РєР°РјРµСЂСѓ РїСЂРё СЃРјРµРЅРµ СЂР°РєСѓСЂСЃР°: С‚РѕР»СЊРєРѕ РѕР±РЅРѕРІР»СЏРµРј СЂРµР¶РёРј Р°РЅР°Р»РёР·Р°.
+                        // Не пересоздаём камеру при смене ракурса: только обновляем режим анализа.
                         poseAnalyzer?.updateAngle(angle)
                     },
                     onPickVideo = {
@@ -206,7 +206,7 @@ class MainActivity : ComponentActivity() {
                     onGenerateReport = { viewModel.generateFinalReport() },
                     onStartMeasurement = {
                         if (!billing.isPremiumUnlocked() && !billing.isTrialAvailable()) {
-                            viewModel.setErrorMessage("Р›РёРјРёС‚ Р·Р°РјРµСЂРѕРІ РёСЃС‡РµСЂРїР°РЅ. РђРєС‚РёРІРёСЂСѓР№С‚Рµ РїСЂРµРјРёСѓРј РёР»Рё РєР»СЋС‡.")
+                            viewModel.setErrorMessage("Лимит замеров исчерпан. Активируйте премиум или ключ.")
                             false
                         } else {
                             val started = viewModel.startAnalysis()
@@ -220,7 +220,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** РџРµСЂРµС…РѕРґ СЃ С„РѕСЂРјС‹ РІРІРѕРґР° Рє РєР°РјРµСЂРµ: СЃРѕС…СЂР°РЅСЏРµРј РїСЂРѕС„РёР»СЊ Рё РІРєР»СЋС‡Р°РµРј СЃРµРЅСЃРѕСЂ. */
+    /** Переход с формы ввода к камере: сохраняем профиль и включаем сенсор. */
     private fun openCamera(expressMode: Boolean = false) {
         autoDetectSide = expressMode
         cameraRequested = true
@@ -236,7 +236,7 @@ class MainActivity : ComponentActivity() {
 
     private fun stopRecording() {
         cameraRequested = false
-        cameraStartToken++ // РёРЅРІР°Р»РёРґРёСЂСѓРµРј РµС‰С‘ РЅРµ Р·Р°РІРµСЂС€РёРІС€РёР№СЃСЏ Р·Р°РїСѓСЃРє РєР°РјРµСЂС‹
+        cameraStartToken++ // инвалидируем ещё не завершившийся запуск камеры
         viewModel.stopAnalysis()
         releaseCamera()
         tiltSensor.stop()
@@ -262,7 +262,7 @@ class MainActivity : ComponentActivity() {
                 cameraProvider = provider
 
                 val preview = Preview.Builder().build().also { p ->
-                    // Surface РјРѕР¶РµС‚ РїРѕСЏРІРёС‚СЊСЃСЏ РїРѕСЃР»Рµ onOpenCamera; onPreviewView РїРѕРІС‚РѕСЂРёС‚ Р·Р°РїСѓСЃРє.
+                    // Surface может появиться после onOpenCamera; onPreviewView повторит запуск.
                     val view = previewView ?: return@addListener
                     p.setSurfaceProvider(view.surfaceProvider)
                 }
@@ -294,7 +294,7 @@ class MainActivity : ComponentActivity() {
                     this, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageAnalysis
                 )
             } catch (e: Exception) {
-                viewModel.setErrorMessage("РћС€РёР±РєР° Р·Р°РїСѓСЃРєР° РєР°РјРµСЂС‹: ${e.message}")
+                viewModel.setErrorMessage("Ошибка запуска камеры: ${e.message}")
                 cameraRequested = false
             }
         }, ContextCompat.getMainExecutor(this))
@@ -303,7 +303,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         paused = true
-        // РџРѕРІРѕСЂРѕС‚/СЃРІРѕСЂР°С‡РёРІР°РЅРёРµ РЅРµ РґРѕР»Р¶РЅС‹ РѕСЃС‚Р°РІР»СЏС‚СЊ Р·Р°РјРµСЂ РёР»Рё РІРёРґРµРѕСЂР°Р·Р±РѕСЂ РІ С„РѕРЅРµ.
+        // Поворот/сворачивание не должны оставлять замер или видеоразбор в фоне.
         viewModel.stopAnalysis()
         releaseCamera()
         tiltSensor.stop()
@@ -376,7 +376,7 @@ fun AppRoot(
     }
 }
 
-/** Р­РєСЂР°РЅС‹ РїСЂРёР»РѕР¶РµРЅРёСЏ: РёСЃРїРѕР»СЊР·СѓРµС‚СЃСЏ РґР»СЏ РёСЃС‚РѕСЂРёРё Рё РІРѕСЃСЃС‚Р°РЅРѕРІР»РµРЅРЅРѕРіРѕ РѕС‚С‡С‘С‚Р°. */
+/** Экраны приложения: используется для истории и восстановленного отчёта. */
 enum class AppScreen { HOME, EXPRESS_INPUT, INPUT, CAMERA, REPORT, HISTORY, AR_VIDEO }
 
 @Composable
@@ -413,7 +413,7 @@ fun MainScreen(
         }
     }
 
-    // Р­РєСЃРїСЂРµСЃСЃ: РїРѕСЃР»Рµ 10-СЃРµРєСѓРЅРґРЅРѕРіРѕ Р·Р°РјРµСЂР° СЃСЂР°Р·Сѓ СЃС‚СЂРѕРёРј РѕС‚С‡С‘С‚ Р±РµР· СЂСѓС‡РЅРѕР№ РєРЅРѕРїРєРё.
+    // Экспресс: после 10-секундного замера сразу строим отчёт без ручной кнопки.
     LaunchedEffect(
         expressMode,
         state.capturedAngles.size,
@@ -433,13 +433,13 @@ fun MainScreen(
         topBar = {
             if (screen == AppScreen.HOME || screen == AppScreen.INPUT) {
                 TopAppBar(
-                    title = { Text("AI BikeFit Assistant") },
+                    title = { Text("AI BikeFit Assistant", maxLines = 1, softWrap = false) },
                     actions = {
-                        // РСЃС‚РѕСЂРёСЏ Р·Р°РјРµСЂРѕРІ Рё РїРµСЂРµРєР»СЋС‡Р°С‚РµР»СЊ С‚С‘РјРЅРѕР№ / СЃРІРµС‚Р»РѕР№ С‚РµРјС‹.
-                        TextButton(onClick = { screen = AppScreen.HISTORY }) { Text("РСЃС‚РѕСЂРёСЏ Р·Р°РјРµСЂРѕРІ") }
+                        // История замеров и переключатель тёмной / светлой темы.
+                        TextButton(onClick = { screen = AppScreen.HISTORY }) { Text("История замеров") }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                if (darkTheme) "РўС‘РјРЅР°СЏ С‚РµРјР°" else "РЎРІРµС‚Р»Р°СЏ С‚РµРјР°",
+                                if (darkTheme) "Тёмная тема" else "Светлая тема",
                                 style = MaterialTheme.typography.bodySmall
                             )
                             Switch(checked = darkTheme, onCheckedChange = { onToggleDarkTheme() })
@@ -450,11 +450,11 @@ fun MainScreen(
         }
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            // РћС€РёР±РєРё РёРјРїРѕСЂС‚Р° Рё Р·Р°РјРµСЂР° РїРѕРєР°Р·С‹РІР°РµРј РїРѕ С†РµРЅС‚СЂСѓ СЌРєСЂР°РЅР°, Р° РЅРµ РјРµР»РєРѕР№ РїР»Р°С€РєРѕР№.
+            // Ошибки импорта и замера показываем по центру экрана, а не мелкой плашкой.
             state.errorMessage?.let { error ->
                 AlertDialog(
                     onDismissRequest = { viewModel.clearErrorMessage() },
-                    title = { Text("РћС€РёР±РєР°") },
+                    title = { Text("Ошибка") },
                     text = { Text(error) },
                     confirmButton = {
                         Button(onClick = { viewModel.clearErrorMessage() }) { Text("РћРљ") }
@@ -526,7 +526,7 @@ fun MainScreen(
                         } catch (e: Exception) {
                             Toast.makeText(
                                 context,
-                                "РћС€РёР±РєР° СЌРєСЃРїРѕСЂС‚Р° PDF: ${e.message}",
+                                "Ошибка экспорта PDF: ${e.message}",
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
@@ -552,7 +552,7 @@ fun MainScreen(
                         } catch (e: Exception) {
                             Toast.makeText(
                                 context,
-                                "РћС€РёР±РєР° СЌРєСЃРїРѕСЂС‚Р° PDF: ${e.message}",
+                                "Ошибка экспорта PDF: ${e.message}",
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
@@ -619,17 +619,17 @@ fun InputAndStartScreen(
             .padding(horizontal = 24.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("AI BikeFit Assistant", style = MaterialTheme.typography.headlineMedium)
+        Text("AI BikeFit Assistant", style = MaterialTheme.typography.headlineMedium, maxLines = 1, softWrap = false)
         OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-            Text("в†ђ РќР°Р·Р°Рґ Рє РІС‹Р±РѕСЂСѓ СЂРµР¶РёРјР°")
+            Text("← Назад к выбору режима")
         }
         Text(
-            "Р’РІРµРґРёС‚Рµ РїР°СЂР°РјРµС‚СЂС‹ СЂР°Р№РґРµСЂР° Рё РІРµР»РѕСЃРёРїРµРґР°. Р”РёР°РїР°Р·РѕРЅС‹ РїСЂРѕРІРµСЂСЏСЋС‚СЃСЏ Р°РІС‚РѕРјР°С‚РёС‡РµСЃРєРё.",
+            "Введите параметры райдера и велосипеда. Диапазоны проверяются автоматически.",
             style = MaterialTheme.typography.bodyMedium
         )
 
-        // Р¦РµР»СЊ РїРѕСЃР°РґРєРё: СЃРґРІРёРіР°РµС‚ РЅРѕСЂРјСѓ РЅР°РєР»РѕРЅР° СЃРїРёРЅС‹ (COMFORT +4В°, AERO -4В°).
-        Text("Р¦РµР»СЊ РїРѕСЃР°РґРєРё", style = MaterialTheme.typography.titleSmall)
+        // Цель посадки: сдвигает норму наклона спины (COMFORT +4°, AERO -4°).
+        Text("Цель посадки", style = MaterialTheme.typography.titleSmall)
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -637,25 +637,25 @@ fun InputAndStartScreen(
             FilterChip(
                 selected = rideGoal == RideGoal.COMFORT,
                 onClick = { rideGoal = RideGoal.COMFORT },
-                label = { Text("РљРѕРјС„РѕСЂС‚ / Р”Р°Р»СЊРЅСЏРє") }
+                label = { Text("Комфорт / Дальняк") }
             )
             FilterChip(
                 selected = rideGoal == RideGoal.BALANCED,
                 onClick = { rideGoal = RideGoal.BALANCED },
-                label = { Text("Р‘Р°Р»Р°РЅСЃ") }
+                label = { Text("Баланс") }
             )
             FilterChip(
                 selected = rideGoal == RideGoal.AERO,
                 onClick = { rideGoal = RideGoal.AERO },
-                label = { Text("РЎРїРѕСЂС‚ / РђСЌСЂРѕ") }
+                label = { Text("РЎРїРѕСЂС' / РђСЌСЂРѕ") }
             )
         }
 
-        NumericField(height, { height = it }, "Р РѕСЃС‚, РјРј (1400вЂ“2100)")
-        // РРЅСЃРёРј + РїРѕРґСЃРєР°Р·РєР° В«?В» РєР°Рє Р·Р°РјРµСЂРёС‚СЊ.
+        NumericField(height, { height = it }, "Рост, мм (1400–2100)")
+        // Инсим + подсказка «?» как замерить.
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(modifier = Modifier.weight(1f)) {
-                NumericField(inseam, { inseam = it }, "РРЅСЃРёРј, РјРј (600вЂ“1050)")
+                NumericField(inseam, { inseam = it }, "Инсим, мм (600–1050)")
             }
             IconButton(onClick = { showInseamHelp = true }) {
                 Text("?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -664,12 +664,12 @@ fun InputAndStartScreen(
         if (showInseamHelp) {
             AlertDialog(
                 onDismissRequest = { showInseamHelp = false },
-                title = { Text("РљР°Рє РёР·РјРµСЂРёС‚СЊ РёРЅСЃРёРј") },
+                title = { Text("Как измерить инсим") },
                 text = {
-                    Text("Р’СЃС‚Р°РЅСЊС‚Рµ СЃРїРёРЅРѕР№ Рє СЃС‚РµРЅРµ Р±РµР· РѕР±СѓРІРё, Р·Р°Р¶РјРёС‚Рµ РєРЅРёРіСѓ РјРµР¶РґСѓ РЅРѕРі РґРѕ СѓРїРѕСЂР° Рё РёР·РјРµСЂСЊС‚Рµ СЂР°СЃСЃС‚РѕСЏРЅРёРµ РѕС‚ РїРѕР»Р° РґРѕ РІРµСЂС…РЅРµРіРѕ РєСЂР°СЏ РєРЅРёРіРё.")
+                    Text("Встаньте спиной к стене без обуви, зажмите книгу между ног до упора и измерьте расстояние от пола до верхнего края книги.")
                 },
                 confirmButton = {
-                    TextButton(onClick = { showInseamHelp = false }) { Text("РџРѕРЅСЏС‚РЅРѕ") }
+                    TextButton(onClick = { showInseamHelp = false }) { Text("Понятно") }
                 }
             )
         }
@@ -682,7 +682,7 @@ fun InputAndStartScreen(
                 value = flexibilityLabel(flexibility),
                 onValueChange = {},
                 readOnly = true,
-                label = { Text("Р“РёР±РєРѕСЃС‚СЊ") },
+                label = { Text("Гибкость") },
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedFlex) },
                 modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable, true)
             )
@@ -704,7 +704,7 @@ fun InputAndStartScreen(
                 value = bikeTypeLabel(bikeType),
                 onValueChange = {},
                 readOnly = true,
-                label = { Text("РўРёРї РІРµР»РѕСЃРёРїРµРґР°") },
+                label = { Text("Тип велосипеда") },
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedBike) },
                 modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable, true)
             )
@@ -718,7 +718,7 @@ fun InputAndStartScreen(
             }
         }
 
-        // Р‘С‹СЃС‚СЂС‹Р№ РІС‹Р±РѕСЂ РґР»РёРЅС‹ С€Р°С‚СѓРЅРѕРІ + СЃРІРѕС‘ Р·РЅР°С‡РµРЅРёРµ.
+        // Быстрый выбор длины шатунов + своё значение.
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -733,12 +733,12 @@ fun InputAndStartScreen(
             FilterChip(
                 selected = crank !in crankPresets,
                 onClick = { crank = "" },
-                label = { Text("РЎРІРѕС‘") }
+                label = { Text("РЎРІРѕС'") }
             )
         }
-        NumericField(crank, { crank = it }, "Р”Р»РёРЅР° С€Р°С‚СѓРЅРѕРІ, РјРј (160вЂ“175)")
+        NumericField(crank, { crank = it }, "Длина шатунов, мм (160–175)")
 
-        // РЎРІРѕСЂР°С‡РёРІР°РµРјР°СЏ СЃРµРєС†РёСЏ РѕРїС†РёРѕРЅР°Р»СЊРЅС‹С… РїР°СЂР°РјРµС‚СЂРѕРІ СЂР°РјС‹ Рё РєРѕРєРїРёС‚Р°.
+        // Сворачиваемая секция опциональных параметров рамы и кокпита.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -748,20 +748,20 @@ fun InputAndStartScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "Р”РѕРїРѕР»РЅРёС‚РµР»СЊРЅС‹Рµ РїР°СЂР°РјРµС‚СЂС‹ СЂР°РјС‹ Рё РєРѕРєРїРёС‚Р° (РѕРїС†РёРѕРЅР°Р»СЊРЅРѕ)",
+                "Дополнительные параметры рамы и кокпита (опционально)",
                 style = MaterialTheme.typography.titleSmall
             )
             Text(if (geometryExpanded) "в–І" else "в–ј")
         }
         AnimatedVisibility(visible = geometryExpanded) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                NumericField(torso, { torso = it }, "Р”Р»РёРЅР° С‚РѕСЂСЃР°, РјРј (РѕРїС†., 400вЂ“700)")
-                NumericField(arm, { arm = it }, "Р”Р»РёРЅР° СЂСѓРє, РјРј (РѕРїС†., 500вЂ“850)")
-                NumericField(stack, { stack = it }, "Stack СЂР°РјС‹, РјРј (РѕРїС†., 480вЂ“640)")
-                NumericField(reach, { reach = it }, "Reach СЂР°РјС‹, РјРј (РѕРїС†., 350вЂ“430)")
-                NumericField(stem, { stem = it }, "Р”Р»РёРЅР° РІС‹РЅРѕСЃР°, РјРј (60вЂ“140)")
-                NumericField(stemAngle, { stemAngle = it }, "РЈРіРѕР» РІС‹РЅРѕСЃР°, В° (в€’17вЂ¦17)")
-                NumericField(spacers, { spacers = it }, "РљРѕР»СЊС†Р° РїРѕРґ РІС‹РЅРѕСЃРѕРј, РјРј (0вЂ“40)")
+                NumericField(torso, { torso = it }, "Длина торса, мм (опц., 400–700)")
+                NumericField(arm, { arm = it }, "Длина рук, мм (опц., 500–850)")
+                NumericField(stack, { stack = it }, "Stack рамы, мм (опц., 480–640)")
+                NumericField(reach, { reach = it }, "Reach рамы, мм (опц., 350–430)")
+                NumericField(stem, { stem = it }, "Длина выноса, мм (60–140)")
+                NumericField(stemAngle, { stemAngle = it }, "Угол выноса, ° (−17…17)")
+                NumericField(spacers, { spacers = it }, "Кольца под выносом, мм (0–40)")
             }
         }
 
@@ -774,16 +774,16 @@ fun InputAndStartScreen(
         Button(
             onClick = {
                 val errors = buildList {
-                    checkInt(height, 1400, 2100, "Р РѕСЃС‚")?.let(::add)
-                    checkInt(inseam, 600, 1050, "РРЅСЃРёРј")?.let(::add)
+                    checkInt(height, 1400, 2100, "Р РѕСЃС'")?.let(::add)
+                    checkInt(inseam, 600, 1050, "Инсим")?.let(::add)
                     checkOptionalInt(torso, 400, 700, "РўРѕСЂСЃ")?.let(::add)
                     checkOptionalInt(arm, 500, 850, "Р СѓРєРё")?.let(::add)
-                    checkDouble(crank, 160.0, 175.0, "РЁР°С‚СѓРЅС‹")?.let(::add)
+                    checkDouble(crank, 160.0, 175.0, "Шатуны")?.let(::add)
                     checkOptionalInt(stack, 480, 640, "Stack")?.let(::add)
                     checkOptionalInt(reach, 350, 430, "Reach")?.let(::add)
-                    checkInt(stem, 60, 140, "Р’С‹РЅРѕСЃ")?.let(::add)
-                    checkInt(stemAngle, -17, 17, "РЈРіРѕР» РІС‹РЅРѕСЃР°")?.let(::add)
-                    checkInt(spacers, 0, 40, "РљРѕР»СЊС†Р°")?.let(::add)
+                    checkInt(stem, 60, 140, "Вынос")?.let(::add)
+                    checkInt(stemAngle, -17, 17, "Угол выноса")?.let(::add)
+                    checkInt(spacers, 0, 40, "Кольца")?.let(::add)
                 }
                 if (errors.isEmpty()) {
                     validationError = null
@@ -810,28 +810,28 @@ fun InputAndStartScreen(
             },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("РџРµСЂРµР№С‚Рё Рє РєР°РјРµСЂРµ")
+            Text("Перейти к камере")
         }
 
         OutlinedButton(onClick = onHistory, modifier = Modifier.fillMaxWidth()) {
-            Text("РСЃС‚РѕСЂРёСЏ Р·Р°РјРµСЂРѕРІ")
+            Text("История замеров")
         }
 
         Spacer(Modifier.height(8.dp))
-        Text("РњРѕРЅРµС‚РёР·Р°С†РёСЏ (Р·Р°РіР»СѓС€РєР° RuStore Pay)", style = MaterialTheme.typography.titleSmall)
+        Text("Монетизация (заглушка RuStore Pay)", style = MaterialTheme.typography.titleSmall)
         OutlinedTextField(
             value = licenseKey,
             onValueChange = { licenseKey = it },
-            label = { Text("РљР»СЋС‡ Р°РєС‚РёРІР°С†РёРё BIKEFIT-XXXX-XXXX") },
+            label = { Text("Ключ активации BIKEFIT-XXXX-XXXX") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = { premium = billing.activateKey(licenseKey) }) {
-                Text("РђРєС‚РёРІРёСЂРѕРІР°С‚СЊ")
+                Text("Активировать")
             }
             Text(
-                text = if (premium) "РџСЂРµРјРёСѓРј Р°РєС‚РёРІРµРЅ" else if (billing.isTrialAvailable()) "Р”РѕСЃС‚СѓРїРµРЅ РїСЂРѕР±РЅС‹Р№ Р·Р°РјРµСЂ" else "РџСЂРѕР±РЅС‹Р№ Р·Р°РјРµСЂ РёСЃРїРѕР»СЊР·РѕРІР°РЅ",
+                text = if (premium) "Премиум активен" else if (billing.isTrialAvailable()) "Доступен пробный замер" else "Пробный замер использован",
                 modifier = Modifier.align(Alignment.CenterVertically),
                 style = MaterialTheme.typography.bodySmall
             )
@@ -841,14 +841,14 @@ fun InputAndStartScreen(
 }
 
 private fun flexibilityLabel(level: FlexibilityLevel): String = when (level) {
-    FlexibilityLevel.LOW -> "РќРёР·РєР°СЏ"
-    FlexibilityLevel.MEDIUM -> "РЎСЂРµРґРЅСЏСЏ"
-    FlexibilityLevel.HIGH -> "Р’С‹СЃРѕРєР°СЏ"
+    FlexibilityLevel.LOW -> "Низкая"
+    FlexibilityLevel.MEDIUM -> "Средняя"
+    FlexibilityLevel.HIGH -> "Высокая"
 }
 
 private fun bikeTypeLabel(type: BikeType): String = when (type) {
     BikeType.ROAD -> "РЁРѕСЃСЃРµ"
-    BikeType.GRAVEL -> "Р“СЂР°РІРёР№"
+    BikeType.GRAVEL -> "Гравий"
     BikeType.MTB -> "MTB"
 }
 
@@ -890,15 +890,16 @@ fun CameraAndAnalysisScreen(
     expressMode: Boolean = false
 ) {
     val context = LocalContext.current
-    val personInFrame = state.lastPose != null || state.lastFrontRearPose != null
+    val trackedPose = state.lastTrackedPose?.takeIf { it.isLocked }
+    val personInFrame = trackedPose != null
     val isSideAngle = state.selectedAngle == CameraAngle.RIGHT_SIDE ||
         state.selectedAngle == CameraAngle.LEFT_SIDE
-    val livePose = state.lastPose
+    val livePose = trackedPose?.frame
     val kneeDeg = livePose?.let { AngleCalculator.calculateAngle(it.hip, it.knee, it.ankle) }
     val spineDeg = livePose?.let { AngleCalculator.calculateTorsoAngle(it.hip, it.shoulder) }
     var showAngles by remember { mutableStateOf(false) }
     BoxWithConstraints(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-        // РђРІС‚Рѕ-Р°РґР°РїС‚Р°С†РёСЏ РїРѕРґ РѕСЂРёРµРЅС‚Р°С†РёСЋ/СЂР°Р·РјРµСЂ: РІ Р»Р°РЅРґС€Р°С„С‚Рµ РїР°РЅРµР»СЊ РґРµР№СЃС‚РІРёР№ СѓС…РѕРґРёС‚ РЅР° Р±РѕРє.
+        // Авто-адаптация под ориентацию/размер: в ландшафте панель действий уходит на бок.
         val isLandscape = maxWidth > maxHeight
         val captureActive = state.isCountingDown || state.isRecording
         val importingVideo = state.importProgress != null
@@ -912,17 +913,17 @@ fun CameraAndAnalysisScreen(
         }
 
         SkeletonOverlay(
-            pose = state.lastPose,
+            pose = trackedPose?.frame,
             frontRearPose = state.lastFrontRearPose,
             imageWidth = state.imageWidth,
             imageHeight = state.imageHeight,
-            trackedPose = state.lastTrackedPose,
+            trackedPose = trackedPose,
             liveAngleStats = state.liveAngleStats,
             showAngles = showAngles
         )
 
-        // Р–РёРІРѕР№ HUD-СЃРїРёРґРѕРјРµС‚СЂ СѓРіР»РѕРІ (Р±РѕРєРѕРІРѕР№ СЂР°РєСѓСЂСЃ, С‡РµР»РѕРІРµРє РІ РєР°РґСЂРµ).
-        if (personInFrame && isSideAngle && livePose != null) {
+        // Живой HUD-спидометр углов (боковой ракурс, человек в кадре).
+        if (personInFrame && isSideAngle && livePose != null && kneeDeg != null && spineDeg != null) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -932,12 +933,12 @@ fun CameraAndAnalysisScreen(
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                     Text(
-                        text = "РљРѕР»РµРЅРѕ: ${kneeDeg?.toInt() ?: 0}В°",
+                        text = "Колено: ${kneeDeg.toInt()}°",
                         color = Color.White,
                         style = MaterialTheme.typography.labelLarge
                     )
                     Text(
-                        text = "РЎРїРёРЅР°: ${spineDeg?.toInt() ?: 0}В°",
+                        text = "Спина: ${spineDeg.toInt()}°",
                         color = Color.White,
                         style = MaterialTheme.typography.labelLarge
                     )
@@ -945,7 +946,7 @@ fun CameraAndAnalysisScreen(
             }
         }
 
-        // РљРѕРјРїР°РєС‚РЅР°СЏ РїРѕРґСЃРєР°Р·РєР°; РїРѕР»РЅРѕС†РµРЅРЅР°СЏ РІРµСЂС…РЅСЏСЏ С€С‚РѕСЂРєР° РЅРµ РїРµСЂРµРєСЂС‹РІР°РµС‚ РєР°РјРµСЂСѓ.
+        // Компактная подсказка; полноценная верхняя шторка не перекрывает камеру.
         state.wrongSideHint?.let { hint ->
             Surface(
                 modifier = Modifier
@@ -964,7 +965,7 @@ fun CameraAndAnalysisScreen(
             }
         }
 
-        // РђРґР°РїС‚РёРІРЅР°СЏ РЅРёР¶РЅСЏСЏ РїР°РЅРµР»СЊ: РїСЂРё Р·Р°РјРµСЂРµ СЃРєСЂС‹РІР°РµРј РЅРµРѕР±СЏР·Р°С‚РµР»СЊРЅС‹Рµ РЅР°СЃС‚СЂРѕР№РєРё.
+        // Адаптивная нижняя панель: при замере скрываем необязательные настройки.
         Surface(
             modifier = Modifier
                 .align(if (isLandscape) Alignment.CenterEnd else Alignment.BottomCenter)
@@ -1002,7 +1003,7 @@ fun CameraAndAnalysisScreen(
                             color = if (isLevelOk) Color(0xAA1B5E20) else Color(0xAAB71C1C)
                         ) {
                             Text(
-                                text = if (isLevelOk) "РЈСЂРѕРІРµРЅСЊ OK" else "РЈСЂРѕРІРµРЅСЊ ${"%.1f".format(state.currentTiltDegrees)}В°",
+                                text = if (isLevelOk) "Уровень OK" else "Уровень ${"%.1f".format(state.currentTiltDegrees)}°",
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
@@ -1014,7 +1015,7 @@ fun CameraAndAnalysisScreen(
                             color = if (personInFrame) Color(0xAA1B5E20) else Color(0xAAB71C1C)
                         ) {
                             Text(
-                                text = if (personInFrame) "Р’ РєР°РґСЂРµ" else "Р’СЃС‚Р°РЅСЊС‚Рµ РІ РєР°РґСЂ",
+                                text = if (personInFrame) "В кадре" else "Встаньте в кадр",
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
@@ -1035,7 +1036,7 @@ fun CameraAndAnalysisScreen(
                             FilterChip(
                                 selected = state.selectedAngle == angle,
                                 onClick = { onSelectAngle(angle) },
-                                label = { Text(if (captured) "${index + 1}. ${angle.label} вњ“" else "${index + 1}. ${angle.label}") }
+                                label = { Text(if (captured) "${index + 1}. ${angle.label} ✓" else "${index + 1}. ${angle.label}") }
                             )
                         }
                     }
@@ -1049,7 +1050,7 @@ fun CameraAndAnalysisScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("РџРѕРґРіРѕС‚РѕРІРєР°", style = MaterialTheme.typography.labelSmall)
+                        Text("Подготовка", style = MaterialTheme.typography.labelSmall)
                         listOf(0, 5, 10, 15).forEach { sec ->
                             FilterChip(
                                 selected = state.prepSeconds == sec,
@@ -1064,9 +1065,9 @@ fun CameraAndAnalysisScreen(
                 if (captureActive) {
                     Text(
                         text = if (state.isCountingDown) {
-                            "Р—Р°Р№РјРёС‚Рµ РїРѕСЃР°РґРєСѓ: ${state.prepSecondsLeft} СЃРµРє..."
+                            "Займите посадку: ${state.prepSecondsLeft} сек..."
                         } else {
-                            "РљСЂСѓС‚РёС‚Рµ РїРµРґР°Р»Рё: ${state.secondsLeft} СЃРµРє..."
+                            "Крутите педали: ${state.secondsLeft} сек..."
                         },
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.titleMedium
@@ -1085,7 +1086,7 @@ fun CameraAndAnalysisScreen(
 
                 if (importingVideo) {
                     Text(
-                        text = "РђРЅР°Р»РёР· РІРёРґРµРѕ: ${((state.importProgress ?: 0f) * 100).toInt()}%",
+                        text = "Анализ видео: ${((state.importProgress ?: 0f) * 100).toInt()}%",
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -1097,14 +1098,14 @@ fun CameraAndAnalysisScreen(
                             if (!onStart()) {
                                 Toast.makeText(
                                     context,
-                                    "Р—Р°РјРµСЂ РЅРµ Р·Р°РїСѓС‰РµРЅ: РІСЃС‚Р°РЅСЊС‚Рµ РІ РєР°РґСЂ С†РµР»РёРєРѕРј, РІС‹СЂРѕРІРЅСЏР№С‚Рµ С‚РµР»РµС„РѕРЅ РёР»Рё РїСЂРѕРІРµСЂСЊС‚Рµ Р»РёРјРёС‚ Р·Р°РјРµСЂРѕРІ",
+                                    "Замер не запущен: встаньте в кадр целиком, выровняйте телефон или проверьте лимит замеров",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
                         },
                         enabled = isLevelOk && personInFrame,
                         modifier = Modifier.fillMaxWidth().height(48.dp)
-                    ) { Text("РќР°С‡Р°С‚СЊ Р·Р°РјРµСЂ (10 СЃРµРє)") }
+                    ) { Text("Начать замер (10 сек)") }
                 }
 
                 Row(
@@ -1116,10 +1117,10 @@ fun CameraAndAnalysisScreen(
                             onClick = onPickVideo,
                             enabled = !captureActive,
                             modifier = Modifier.weight(1f)
-                        ) { Text(if (isLandscape) "Р’РёРґРµРѕ" else "РР· РіР°Р»РµСЂРµРё") }
+                        ) { Text(if (isLandscape) "Видео" else "Из галереи") }
                     }
                     OutlinedButton(onClick = onStop, modifier = Modifier.weight(1f)) {
-                        Text(if (captureActive) "РЎС‚РѕРї" else "РќР°Р·Р°Рґ")
+                        Text(if (captureActive) "Стоп" else "Назад")
                     }
                 }
 
@@ -1129,7 +1130,7 @@ fun CameraAndAnalysisScreen(
                         enabled = state.capturedAngles.isNotEmpty(),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Р Р°СЃСЃС‡РёС‚Р°С‚СЊ РїРѕСЃР°РґРєСѓ (${state.capturedAngles.size}/4)")
+                        Text("Рассчитать посадку (${state.capturedAngles.size}/4)")
                     }
                 }
             }
@@ -1137,7 +1138,7 @@ fun CameraAndAnalysisScreen(
     }
 }
 
-/** РћРІРµСЂР»РµР№ СЃРєРµР»РµС‚Р° РїРѕ СЂР°Р·РґРµР»Сѓ 7 РўР—: Р±РѕРєРѕРІРѕР№ + С„СЂРѕРЅС‚Р°Р»СЊРЅС‹Р№/Р·Р°РґРЅРёР№, РјР°СЃС€С‚Р°Р± СЃ СѓС‡С‘С‚РѕРј FILL_CENTER. */
+/** Оверлей скелета по разделу 7 ТЗ: боковой + фронтальный/задний, масштаб с учётом FILL_CENTER. */
 @Composable
 fun SkeletonOverlay(
     pose: com.bikefit.ai.domain.analysis.FramePose?,
@@ -1152,7 +1153,7 @@ fun SkeletonOverlay(
     liveAngleStats: LiveAngleStats? = null,
     showAngles: Boolean = false
 ) {
-    val personInFrame = pose != null || frontRearPose != null
+    val personInFrame = trackedPose?.isLocked == true || frontRearPose != null
     Box(modifier = Modifier.fillMaxSize()) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             if (!personInFrame) {
@@ -1207,7 +1208,7 @@ fun SkeletonOverlay(
                 offsetY + p.y / imageHeight * scaledHeight
             )
 
-            pose?.let { p ->
+            trackedPose?.takeIf { it.isLocked }?.frame?.let { p ->
                 val armChain = listOf(p.wrist, p.elbow, p.shoulder).map(::mapPt)
                 val bodyChain = listOf(p.shoulder, p.hip, p.knee, p.ankle).map(::mapPt)
                 for (chain in listOf(armChain, bodyChain)) {
@@ -1218,7 +1219,7 @@ fun SkeletonOverlay(
                 armChain.forEach { drawCircle(Color.White, radius = 14f, center = it) }
                 bodyChain.drop(1).forEach { drawCircle(Color.White, radius = 14f, center = it) }
 
-                if (showAngles && trackedPose != null) {
+                if (showAngles && trackedPose?.isLocked == true) {
                     val stats = liveAngleStats
                     val kneeCurrent = AngleCalculator.calculateAngle(p.hip, p.knee, p.ankle)
                     val hipCurrent = AngleCalculator.calculateAngle(p.shoulder, p.hip, p.knee)
@@ -1373,7 +1374,7 @@ fun ReportScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            "Р РµР·СѓР»СЊС‚Р°С‚С‹ РїРѕРґРіРѕРЅРєРё",
+            "Результаты подгонки",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )
@@ -1383,7 +1384,7 @@ fun ReportScreen(
         }
 
         if (state.recommendations.isEmpty() && state.errorMessage == null) {
-            Text("РќРµРґРѕСЃС‚Р°С‚РѕС‡РЅРѕ РґР°РЅРЅС‹С… РґР»СЏ РѕС‚С‡С‘С‚Р°. РЎРЅРёРјРёС‚Рµ С…РѕС‚СЏ Р±С‹ РѕРґРёРЅ СЂР°РєСѓСЂСЃ.")
+            Text("Недостаточно данных для отчёта. Снимите хотя бы один ракурс.")
         }
 
         LazyColumn(
@@ -1396,28 +1397,28 @@ fun ReportScreen(
         WhatIfCalculator(state.recommendations)
 
         OutlinedButton(onClick = onExportPdf, modifier = Modifier.fillMaxWidth()) {
-            Text("РЎРєР°С‡Р°С‚СЊ / РџРѕРґРµР»РёС‚СЊСЃСЏ PDF")
+            Text("Скачать / Поделиться PDF")
         }
         Button(onClick = onRestart, modifier = Modifier.fillMaxWidth()) {
-            Text("РџРѕРІС‚РѕСЂРёС‚СЊ Р·Р°РјРµСЂ")
+            Text("Повторить замер")
         }
         OutlinedButton(onClick = onEditProfile, modifier = Modifier.fillMaxWidth()) {
-            Text("РР·РјРµРЅРёС‚СЊ РїР°СЂР°РјРµС‚СЂС‹ РІРµР»РѕСЃРёРїРµРґР°")
+            Text("Изменить параметры велосипеда")
         }
         OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-            Text("РќРђР—РђР”")
+            Text("Назад")
         }
     }
     }
 }
 
-/** РљРѕСЌС„С„РёС†РёРµРЅС‚ РїСЂРѕРіРЅРѕР·Р° РєРѕР»РµРЅР°: В° Р·Р° 1 РјРј РІС‹СЃРѕС‚С‹ СЃРµРґР»Р°. */
+/** Коэффициент прогноза колена: ° за 1 мм высоты седла. */
 private const val KNEE_MM_TO_DEG = 0.4f
 
-/** РљРѕСЌС„С„РёС†РёРµРЅС‚ РїСЂРѕРіРЅРѕР·Р° СЃРїРёРЅС‹: В° РёР·РјРµРЅРµРЅРёСЏ СѓРіР»Р° РєРѕСЂРїСѓСЃР° Р·Р° 1 РјРј РІС‹СЃРѕС‚С‹ СЂСѓР»СЏ/РєРѕР»СЊС†Р°. */
+/** Коэффициент прогноза спины: ° изменения угла корпуса за 1 мм высоты руля/кольца. */
 private const val SPINE_MM_TO_DEG = 0.4f
 
-/** Р Р°СЃРєСЂС‹РІР°СЋС‰РёР№СЃСЏ РјРёРЅРё-РєР°Р»СЊРєСѓР»СЏС‚РѕСЂ В«Р§С‚Рѕ РµСЃР»Рё?В» РІРЅРёР·Сѓ РѕС‚С‡С‘С‚Р°. */
+/** Раскрывающийся мини-калькулятор «Что если?» внизу отчёта. */
 @Composable
 fun WhatIfCalculator(recommendations: List<FitRecommendation>) {
     var expanded by remember { mutableStateOf(false) }
@@ -1425,13 +1426,13 @@ fun WhatIfCalculator(recommendations: List<FitRecommendation>) {
     var handlebarDeltaMm by remember { mutableStateOf(0f) }
 
     val currentKnee = recommendations
-        .firstOrNull { it.title.startsWith("Р’С‹СЃРѕС‚Р° СЃРµРґР»Р°") }?.measuredDeg?.toFloat() ?: 145f
+        .firstOrNull { it.title.startsWith("Высота седла") }?.measuredDeg?.toFloat() ?: 145f
     val currentSpine = recommendations
         .firstOrNull { it.title.contains("РЎРїРёРЅР°") }?.measuredDeg?.toFloat() ?: 40f
 
-    // РџСЂРѕРіРЅРѕР· РєРѕР»РµРЅР°: 1 РјРј РІС‹СЃРѕС‚С‹ СЃРµРґР»Р° в‰€ KNEE_MM_TO_DEGВ° СѓРіР»Р° РІ РЅРёР¶РЅРµР№ С‚РѕС‡РєРµ.
+    // Прогноз колена: 1 мм высоты седла ≈ KNEE_MM_TO_DEG° угла в нижней точке.
     val predictedKnee = currentKnee + saddleDeltaMm * KNEE_MM_TO_DEG
-    // РџСЂРѕРіРЅРѕР· РёР·РјРµРЅРµРЅРёСЏ СѓРіР»Р° СЃРїРёРЅС‹: РїРѕРґСЉС‘Рј СЂСѓР»СЏ РІС‹РїСЂСЏРјР»СЏРµС‚ РєРѕСЂРїСѓСЃ (СѓРіРѕР» СѓРјРµРЅСЊС€Р°РµС‚СЃСЏ).
+    // Прогноз изменения угла спины: подъём руля выпрямляет корпус (угол уменьшается).
     val predictedSpineDelta = -handlebarDeltaMm * SPINE_MM_TO_DEG
     val predictedSpine = currentSpine + predictedSpineDelta
 
@@ -1444,7 +1445,7 @@ fun WhatIfCalculator(recommendations: List<FitRecommendation>) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Р§С‚Рѕ РµСЃР»Рё?", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text("Что если?", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             Text(if (expanded) "в–І" else "в–ј")
         }
         AnimatedVisibility(visible = expanded) {
@@ -1454,7 +1455,7 @@ fun WhatIfCalculator(recommendations: List<FitRecommendation>) {
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        "РР·РјРµРЅРµРЅРёРµ РІС‹СЃРѕС‚С‹ СЃРµРґР»Р°: ${saddleDeltaMm.toInt()} РјРј",
+                        "Изменение высоты седла: ${saddleDeltaMm.toInt()} мм",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Slider(
@@ -1464,13 +1465,13 @@ fun WhatIfCalculator(recommendations: List<FitRecommendation>) {
                         steps = 39
                     )
                     Text(
-                        "РџСЂРѕРіРЅРѕР· РєРѕР»РµРЅР°: ${"%.1f".format(predictedKnee)}В° (СЃРµР№С‡Р°СЃ ${currentKnee.toInt()}В°)",
+                        "Прогноз колена: ${"%.1f".format(predictedKnee)}° (сейчас ${currentKnee.toInt()}°)",
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold
                     )
 
                     Text(
-                        "РР·РјРµРЅРµРЅРёРµ РІС‹СЃРѕС‚С‹ СЂСѓР»СЏ (РєРѕР»СЊС†Р°): ${handlebarDeltaMm.toInt()} РјРј",
+                        "Изменение высоты руля (кольца): ${handlebarDeltaMm.toInt()} мм",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Slider(
@@ -1481,7 +1482,7 @@ fun WhatIfCalculator(recommendations: List<FitRecommendation>) {
                     )
                     Text(
                         "РџСЂРѕРіРЅРѕР· СЃРїРёРЅС‹: ${"%.1f".format(predictedSpine)}В° " +
-                            "(${if (predictedSpineDelta >= 0) "+" else ""}${"%.1f".format(predictedSpineDelta)}В°, СЃРµР№С‡Р°СЃ ${currentSpine.toInt()}В°)",
+                            "(${if (predictedSpineDelta >= 0) "+" else ""}${"%.1f".format(predictedSpineDelta)}°, сейчас ${currentSpine.toInt()}°)",
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold
                     )
@@ -1519,7 +1520,7 @@ fun RecommendationCard(rec: FitRecommendation) {
                     fontWeight = FontWeight.Bold
                 )
             }
-            // Р“РѕСЂРёР·РѕРЅС‚Р°Р»СЊРЅС‹Р№ РёРЅРґРёРєР°С‚РѕСЂ: Р·РµР»С‘РЅР°СЏ Р·РѕРЅР° С†РµР»РµРІРѕРіРѕ РґРёР°РїР°Р·РѕРЅР° + С‚РѕС‡РєР° РёР·РјРµСЂРµРЅРЅРѕРіРѕ СѓРіР»Р°.
+            // Горизонтальный индикатор: зелёная зона целевого диапазона + точка измеренного угла.
             RangeIndicator(
                 measuredDeg = rec.measuredDeg,
                 targetRange = rec.targetRange,
@@ -1532,14 +1533,14 @@ fun RecommendationCard(rec: FitRecommendation) {
     }
 }
 
-/** РџР°СЂСЃРёС‚ targetRange РІРёРґР° В«140вЂ“150В°В» / В«> 70В°В». null вЂ” РґРёР°РїР°Р·РѕРЅ РЅРµ СЂР°СЃРїРѕР·РЅР°РЅ. */
+/** Парсит targetRange вида «140–150°» / «> 70°». null — диапазон не распознан. */
 private fun parseTargetRange(range: String): Pair<Float, Float?>? {
     val cleaned = range.replace("В°", "").trim()
     if (cleaned.startsWith(">")) {
         val v = cleaned.drop(1).trim().toFloatOrNull() ?: return null
         return v to null
     }
-    val parts = cleaned.split("вЂ“", "-").map { it.trim() }
+    val parts = cleaned.split("–", "-").map { it.trim() }
     if (parts.size == 2) {
         val a = parts[0].toFloatOrNull()
         val b = parts[1].toFloatOrNull()
@@ -1565,20 +1566,20 @@ fun RangeIndicator(
     Canvas(modifier = Modifier.fillMaxWidth().height(24.dp)) {
         val trackH = 7f
         val cy = size.height / 2f
-        // РњР°СЃС€С‚Р°Р± СЃС‚СЂРѕРіРѕ targetMin - 15 .. targetMax + 15; РёР·РјРµСЂРµРЅРёРµ РЅРµ СЂР°СЃС€РёСЂСЏРµС‚ С€РєР°Р»Сѓ.
+        // Масштаб строго targetMin - 15 .. targetMax + 15; измерение не расширяет шкалу.
         var lo = (targetMin ?: measured) - 15f
         var hi = (targetMax ?: targetMin ?: measured) + 15f
         if (hi - lo < 1f) { lo -= 10f; hi += 10f }
         fun x(v: Float) = ((v - lo) / (hi - lo) * size.width).coerceIn(0f, size.width)
 
-        // РЎРµСЂР°СЏ С„РѕРЅРѕРІР°СЏ РїРѕР»РѕСЃР°.
+        // Серая фоновая полоса.
         drawRoundRect(
             color = Color.Gray.copy(alpha = 0.3f),
             topLeft = Offset(0f, cy - trackH / 2f),
             size = Size(size.width, trackH),
             cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
         )
-        // Р—РµР»С‘РЅР°СЏ Р·РѕРЅР° С†РµР»РµРІРѕРіРѕ РґРёР°РїР°Р·РѕРЅР° minTarget..maxTarget.
+        // Зелёная зона целевого диапазона minTarget..maxTarget.
         if (targetMin != null) {
             val gMin = x(targetMin)
             val gMax = x(targetMax ?: hi - 15f)
@@ -1591,7 +1592,7 @@ fun RangeIndicator(
                 cornerRadius = CornerRadius(trackH, trackH)
             )
         }
-        // Р‘РµР»С‹Р№ РєСЂСѓРі + РѕР±РІРѕРґРєР° С†РІРµС‚Р° СЃС‚Р°С‚СѓСЃР°, РїРѕР·РёС†РёСЏ СЃС‚СЂРѕРіРѕ measuredDeg.
+        // Белый круг + обводка цвета статуса, позиция строго measuredDeg.
         val marker = Offset(x(measured), cy)
         drawCircle(color = Color.White, radius = 8f, center = marker)
         drawCircle(

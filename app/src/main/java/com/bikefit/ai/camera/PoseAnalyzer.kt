@@ -1,4 +1,4 @@
-﻿package com.bikefit.ai.camera
+package com.bikefit.ai.camera
 
 import android.graphics.PointF
 import androidx.annotation.OptIn
@@ -32,7 +32,7 @@ class PoseAnalyzer(
     /** AR: auto-pick closer side instead of fixed side. */
     private val autoDetectSide: Boolean = false,
     // ADDED: CycleDetector instance for video/realtime analysis integration
-    private val cycleDetector: CycleDetector = CycleDetector(),
+    val cycleDetector: CycleDetector = CycleDetector(),
     private val onAngleChanged: ((CameraAngle) -> Unit)? = null
 ) : ImageAnalysis.Analyzer {
 // ... [rest of the class]
