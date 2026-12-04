@@ -1,54 +1,51 @@
 package com.bikefit.ai.ui.theme
 
-import android.app.Activity
-import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Purple80,
-    secondary = PurpleGrey80,
-    tertiary = Pink80
+    primary = NeonGreen,
+    onPrimary = OnDarkPrimary,
+    primaryContainer = NeonGreenDark,
+    onPrimaryContainer = OnDarkPrimary,
+    secondary = NeonGreenDark,
+    onSecondary = OnDarkPrimary,
+    tertiary = NeonGreen,
+    background = GraphiteBackground,
+    onBackground = OnDarkSurface,
+    surface = GraphiteSurface,
+    onSurface = OnDarkSurface,
+    surfaceVariant = GraphiteSurfaceVariant,
+    onSurfaceVariant = OnDarkMuted,
+    error = Color(0xFFFF5252),
+    onError = Color(0xFFFFFFFF)
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = Purple40,
-    secondary = PurpleGrey40,
-    tertiary = Pink40
-
-    /* Other default colors to override
-    background = Color(0xFFFFFBFE),
-    surface = Color(0xFFFFFBFE),
-    onPrimary = Color.White,
-    onSecondary = Color.White,
-    onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
-    */
+    primary = NeonGreenDark,
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFB9F6D0),
+    onPrimaryContainer = Color(0xFF00210F),
+    secondary = NeonGreenDark,
+    background = LightBackground,
+    onBackground = Color(0xFF121619),
+    surface = LightSurface,
+    onSurface = Color(0xFF121619),
+    surfaceVariant = Color(0xFFE4EBE7),
+    error = Color(0xFFC62828)
 )
 
 @Composable
 fun AI_BikeFit_Theme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    // Dynamic color is available on Android 12+
-    dynamicColor: Boolean = true,
+    darkTheme: Boolean = true,
+    // Фирменная палитра важнее системных dynamic color.
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
-    }
+    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
 
     MaterialTheme(
         colorScheme = colorScheme,

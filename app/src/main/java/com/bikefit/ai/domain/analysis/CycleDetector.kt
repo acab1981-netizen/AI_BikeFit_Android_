@@ -55,6 +55,10 @@ class CycleDetector {
     private val frontRearFrames = mutableListOf<FrontRearPose>()
     private val lock = Any()
 
+    /** Причина последнего отказа analyze() (например, педали не крутились). */
+    var failureReason: String? = null
+        private set
+
     fun addFrame(pose: FramePose) {
         synchronized(lock) {
             frames.add(pose)
@@ -75,48 +79,62 @@ class CycleDetector {
     }
 
     fun analyze(): CycleMetrics? {
+        failureReason = null
         // Снимаем снимок: список может пополняться из потока камеры.
         val snapshot = synchronized(lock) { frames.toList() }
         if (snapshot.size < MIN_FRAMES) return null
 
-        // Сглаживание Y голеностопа окном 3 кадра
-        val smoothAnkleY = snapshot.indices.map { i ->
-            val from = maxOf(0, i - 1)
-            val to = minOf(snapshot.lastIndex, i + 1)
-            snapshot.subList(from, to + 1).map { it.ankle.y }.average().toFloat()
+        // Фильтр статичных предметов: стул/велосипед без кручения педалей дают почти нулевой размах стопы.
+        val ankleYRange = snapshot.map { it.ankle.y }.percentile(0.9f) -
+            snapshot.map { it.ankle.y }.percentile(0.1f)
+        val ankleXRange = snapshot.map { it.ankle.x }.percentile(0.9f) -
+            snapshot.map { it.ankle.x }.percentile(0.1f)
+        val bodyHeight = snapshot.map { kotlin.math.abs(it.ankle.y - it.hip.y) }
+            .average().toFloat().coerceAtLeast(1f)
+        val pedalMotionRatio = maxOf(ankleYRange, ankleXRange) / bodyHeight
+        if (pedalMotionRatio < MIN_PEDAL_MOTION_RATIO) {
+            failureReason = NO_PEDAL_MOTION_MESSAGE
+            return null
         }
+
+        // Основные extrema ищем по сглаживаемым углам, а не по сырым пикселям.
+        val kneeAngles = snapshot.map {
+            AngleCalculator.calculateAngle(it.hip, it.knee, it.ankle)
+        }
+        val hipAngles = snapshot.map {
+            AngleCalculator.calculateAngle(it.shoulder, it.hip, it.knee)
+        }
+        val smoothedKneeAngles = smoothSeries(kneeAngles)
+        val smoothedHipAngles = smoothSeries(hipAngles)
 
         val bdcIndices = mutableListOf<Int>()
         val tdcIndices = mutableListOf<Int>()
 
-        for (i in 2 until smoothAnkleY.size - 2) {
-            val y = smoothAnkleY[i]
-            // Локальный максимум Y = нижняя точка (BDC)
-            if (y > smoothAnkleY[i - 1] && y > smoothAnkleY[i - 2] &&
-                y >= smoothAnkleY[i + 1] && y >= smoothAnkleY[i + 2]) {
+        for (i in 2 until smoothedKneeAngles.size - 2) {
+            // BDC: локальный МАКСИМУМ сглаженного угла колена.
+            val knee = smoothedKneeAngles[i]
+            if (knee > smoothedKneeAngles[i - 1] && knee > smoothedKneeAngles[i - 2] &&
+                knee >= smoothedKneeAngles[i + 1] && knee >= smoothedKneeAngles[i + 2]
+            ) {
                 if (bdcIndices.isEmpty() ||
-                    snapshot[i].timestampMs - snapshot[bdcIndices.last()].timestampMs >= 350L
+                    snapshot[i].timestampMs - snapshot[bdcIndices.last()].timestampMs >= MIN_PEAK_INTERVAL_MS
                 ) bdcIndices.add(i)
             }
-            // Локальный минимум Y = верхняя точка (TDC)
-            if (y < smoothAnkleY[i - 1] && y < smoothAnkleY[i - 2] &&
-                y <= smoothAnkleY[i + 1] && y <= smoothAnkleY[i + 2]) {
+
+            // TDC: локальный МИНИМУМ сглаженного угла бедра (shoulder-hip-knee).
+            val hip = smoothedHipAngles[i]
+            if (hip < smoothedHipAngles[i - 1] && hip < smoothedHipAngles[i - 2] &&
+                hip <= smoothedHipAngles[i + 1] && hip <= smoothedHipAngles[i + 2]
+            ) {
                 if (tdcIndices.isEmpty() ||
-                    snapshot[i].timestampMs - snapshot[tdcIndices.last()].timestampMs >= 350L
+                    snapshot[i].timestampMs - snapshot[tdcIndices.last()].timestampMs >= MIN_PEAK_INTERVAL_MS
                 ) tdcIndices.add(i)
             }
         }
 
         if (bdcIndices.isEmpty() || tdcIndices.isEmpty()) return null
-
-        val bdcAngles = bdcIndices.map { idx ->
-            val f = snapshot[idx]
-            AngleCalculator.calculateAngle(f.hip, f.knee, f.ankle)
-        }
-        val tdcAngles = tdcIndices.map { idx ->
-            val f = snapshot[idx]
-            AngleCalculator.calculateAngle(f.shoulder, f.hip, f.knee)
-        }
+        val bdcAngles = bdcIndices.map { smoothedKneeAngles[it] }
+        val tdcAngles = tdcIndices.map { smoothedHipAngles[it] }
 
         // Перцентили вместо max/min: один выброс ML Kit не должен ломать раскачку таза.
         val sortedHipY = snapshot.map { it.hip.y }.sorted()
@@ -181,8 +199,26 @@ class CycleDetector {
 
     private fun List<Float>.averageOrZero(): Float = if (isEmpty()) 0f else average().toFloat()
 
+    /** Устойчивый к единичным выбросам перцентиль. */
+    private fun List<Float>.percentile(fraction: Float): Float {
+        val sorted = sorted()
+        val index = (sorted.size * fraction).toInt().coerceIn(0, sorted.lastIndex)
+        return sorted[index]
+    }
+
+    private fun smoothSeries(values: List<Float>): List<Float> = values.indices.map { i ->
+        val from = maxOf(0, i - 1)
+        val to = minOf(values.lastIndex, i + 1)
+        values.subList(from, to + 1).average().toFloat()
+    }
+
     private companion object {
         const val MIN_FRAMES = 15
+        const val MIN_PEAK_INTERVAL_MS = 350L
         const val MAX_FRAMES = 600
+        /** Размах стопы должен быть не менее 8% от роста человека в кадре. */
+        const val MIN_PEDAL_MOTION_RATIO = 0.08f
+        const val NO_PEDAL_MOTION_MESSAGE =
+            "Движение педалей не обнаружено — крутите педали во время замера"
     }
 }

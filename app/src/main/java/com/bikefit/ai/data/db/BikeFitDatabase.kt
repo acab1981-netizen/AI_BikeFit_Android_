@@ -6,12 +6,13 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 
 @Database(
-    entities = [RiderProfileEntity::class],
-    version = 1,
+    entities = [RiderProfileEntity::class, FitSessionEntity::class],
+    version = 2,
     exportSchema = false
 )
 abstract class BikeFitDatabase : RoomDatabase() {
     abstract fun riderProfileDao(): RiderProfileDao
+    abstract fun fitSessionDao(): FitSessionDao
 
     companion object {
         @Volatile
@@ -23,7 +24,9 @@ abstract class BikeFitDatabase : RoomDatabase() {
                     context.applicationContext,
                     BikeFitDatabase::class.java,
                     "bikefit.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration()
+                    .build().also { INSTANCE = it }
             }
         }
     }

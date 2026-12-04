@@ -1,21 +1,22 @@
 package com.bikefit.ai.sensor
 
+import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Build
+import android.view.Display
+import android.view.Surface
+import android.view.WindowManager
+import kotlin.math.abs
 import kotlin.math.atan2
-import kotlin.math.sqrt
 
-/**
- * Считывает угол наклона телефона (pitch).
- *
- * Если есть датчик TYPE_GRAVITY (слияние акселерометра и гироскопа), используем его —
- * он гораздо стабильнее сырого акселерометра. Иначе усредняем акселерометр фильтром
- * нижних частот, чтобы вибрации велосипеда не заставляли индикатор «прыгать».
- */
+/** Читает угол завала горизонта (roll), учитывая текущий поворот экрана. */
 class TiltSensor(
     private val sensorManager: SensorManager,
+    private val context: Context? = null,
+    private val displayRotationProvider: (() -> Int)? = null,
     private val onTiltChanged: (Float) -> Unit
 ) : SensorEventListener {
 
@@ -25,6 +26,7 @@ class TiltSensor(
     private val gravity = FloatArray(3)
     private var initialized = false
     private var smoothedTilt = 0f
+    private var lastRotation = Int.MIN_VALUE
 
     fun start() {
         val sensor = gravitySensor ?: accelerometer ?: return
@@ -35,25 +37,38 @@ class TiltSensor(
         sensorManager.unregisterListener(this)
         initialized = false
         smoothedTilt = 0f
+        lastRotation = Int.MIN_VALUE
     }
 
     override fun onSensorChanged(event: SensorEvent) {
+        val rotation = currentRotation()
+        if (rotation != lastRotation) {
+            lastRotation = rotation
+            initialized = false
+            smoothedTilt = 0f
+        }
+
         when (event.sensor.type) {
-            Sensor.TYPE_GRAVITY -> publish(pitchFrom(event.values[0], event.values[1], event.values[2]))
+            Sensor.TYPE_GRAVITY -> {
+                gravity[0] = event.values[0]
+                gravity[1] = event.values[1]
+                gravity[2] = event.values[2]
+                initialized = true
+                publish(rollFrom(gravity, rotation))
+            }
             Sensor.TYPE_ACCELEROMETER -> {
                 if (!initialized) {
                     gravity[0] = event.values[0]
                     gravity[1] = event.values[1]
                     gravity[2] = event.values[2]
                     initialized = true
-                    smoothedTilt = pitchFrom(gravity[0], gravity[1], gravity[2])
+                    smoothedTilt = rollFrom(gravity, rotation)
                 } else {
-                    // Фильтр нижних частот: отделяем гравитацию от вибраций/ускорений.
+                    // Отделяем гравитацию от вибраций и ускорений.
                     for (i in 0..2) {
                         gravity[i] = GRAVITY_ALPHA * gravity[i] + (1f - GRAVITY_ALPHA) * event.values[i]
                     }
-                    val pitch = pitchFrom(gravity[0], gravity[1], gravity[2])
-                    smoothedTilt += ANGLE_ALPHA * (pitch - smoothedTilt)
+                    smoothedTilt += ANGLE_ALPHA * (rollFrom(gravity, rotation) - smoothedTilt)
                 }
                 publish(smoothedTilt)
             }
@@ -61,9 +76,40 @@ class TiltSensor(
         }
     }
 
-    private fun pitchFrom(ax: Float, ay: Float, az: Float): Float {
-        val rad = atan2(-ax.toDouble(), sqrt(ay * ay + az * az).toDouble())
-        return Math.toDegrees(rad).toFloat()
+    private fun currentRotation(): Int {
+        displayRotationProvider?.let { return it() }
+        val display: Display? = when {
+            context == null -> null
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> context.display
+            else -> @Suppress("DEPRECATION")
+            (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay
+        }
+        return display?.rotation ?: Surface.ROTATION_0
+    }
+
+    /** Возвращает градусы roll; `90` означает ошибку уровня. */
+    private fun rollFrom(values: FloatArray, displayRotation: Int): Float {
+        val ax = values[0]
+        val ay = values[1]
+        val az = values[2]
+
+        // Нет полезной проекции гравитации на плоскость экрана или телефон лежит плашмя.
+        val horizontalGravity = kotlin.math.hypot(ax.toDouble(), ay.toDouble()).toFloat()
+        if (horizontalGravity < FLAT_GRAVITY_THRESHOLD || abs(az) >= FLAT_GRAVITY_THRESHOLD) {
+            return LEVEL_ERROR_DEGREES
+        }
+
+        val rollRad = when (displayRotation) {
+            Surface.ROTATION_90 ->
+                atan2(-ay.toDouble(), ax.toDouble())
+            Surface.ROTATION_180 ->
+                atan2(-ax.toDouble(), -ay.toDouble())
+            Surface.ROTATION_270 ->
+                atan2(ay.toDouble(), -ax.toDouble())
+            else ->
+                atan2(ax.toDouble(), ay.toDouble())
+        }
+        return Math.toDegrees(rollRad).toFloat()
     }
 
     private fun publish(angle: Float) = onTiltChanged(angle)
@@ -73,5 +119,7 @@ class TiltSensor(
     private companion object {
         const val GRAVITY_ALPHA = 0.08f
         const val ANGLE_ALPHA = 0.15f
+        const val FLAT_GRAVITY_THRESHOLD = 4.5f
+        const val LEVEL_ERROR_DEGREES = 90f
     }
 }

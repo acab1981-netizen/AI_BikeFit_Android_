@@ -1,0 +1,279 @@
+package com.bikefit.ai.ui.screens
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.SensorManager
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import com.bikefit.ai.camera.ArVideoRecorder
+import com.bikefit.ai.sensor.TiltSensor
+import com.bikefit.ai.voice.VoiceAssistant
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@Composable
+fun ArVideoRecordScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val recorder = remember { ArVideoRecorder(context.applicationContext, lifecycleOwner) }
+    val voice = remember { VoiceAssistant(context.applicationContext) }
+    var previewView by remember { mutableStateOf<PreviewView?>(null) }
+
+    val requiredPermissions = remember {
+        buildList {
+            add(Manifest.permission.CAMERA)
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }
+        }.toTypedArray()
+    }
+    var permissionsGranted by remember {
+        mutableStateOf(requiredPermissions.all {
+            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        })
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        permissionsGranted = requiredPermissions.all { result[it] == true }
+    }
+    LaunchedEffect(Unit) {
+        if (!permissionsGranted) permissionLauncher.launch(requiredPermissions)
+    }
+
+    var tiltDegrees by remember { mutableStateOf(0f) }
+    DisposableEffect(Unit) {
+        val sensorManager = context.getSystemService(android.content.Context.SENSOR_SERVICE) as SensorManager
+        val sensor = TiltSensor(sensorManager, context) { tiltDegrees = it }
+        sensor.start()
+        onDispose { sensor.stop() }
+    }
+
+    var isRecording by remember { mutableStateOf(false) }
+    var prepSeconds by remember { mutableStateOf(10) }
+    var countdown by remember { mutableStateOf(0) }
+    var elapsedSeconds by remember { mutableStateOf(0) }
+    var savedUri by remember { mutableStateOf<Uri?>(null) }
+    var showSaved by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var countdownJob by remember { mutableStateOf<Job?>(null) }
+
+    DisposableEffect(recorder) {
+        recorder.onError = { message -> errorMessage = message }
+        recorder.onVideoSaved = { uri ->
+            savedUri = uri
+            showSaved = true
+            isRecording = false
+            elapsedSeconds = 0
+        }
+        recorder.onRecordingChanged = { recording -> isRecording = recording }
+        onDispose { recorder.release(); voice.shutdown() }
+    }
+
+    DisposableEffect(permissionsGranted, previewView) {
+        val view = previewView
+        if (permissionsGranted && view != null) recorder.bind(view)
+        onDispose { }
+    }
+
+    LaunchedEffect(isRecording) {
+        if (!isRecording) {
+            elapsedSeconds = 0
+        } else {
+            while (true) {
+                delay(1000)
+                elapsedSeconds++
+            }
+        }
+    }
+
+    val isLevelOk = kotlin.math.abs(tiltDegrees) <= 2f
+
+    Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
+        Box(Modifier.fillMaxSize()) {
+            AndroidView(
+                factory = { ctx -> PreviewView(ctx).also { previewView = it } },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // Индикатор горизонта ±2°.
+            Surface(
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp),
+                color = if (isLevelOk) Color(0xCC1B5E20) else Color(0xCCB71C1C),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Text(
+                    text = if (isLevelOk) {
+                        "Уровень OK ±2° (${"%.1f".format(tiltDegrees)}°)"
+                    } else {
+                        "Выровняйте телефон: ${"%.1f".format(tiltDegrees)}° (цель ±2°)"
+                    },
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
+
+            if (countdown > 0) {
+                Surface(modifier = Modifier.align(Alignment.Center), color = Color(0x99000000), shape = MaterialTheme.shapes.medium) {
+                    Text(
+                        text = "Запись начнётся: $countdown",
+                        color = Color.White,
+                        style = MaterialTheme.typography.displaySmall,
+                        modifier = Modifier.padding(24.dp)
+                    )
+                }
+            }
+
+            if (isRecording) {
+                Surface(
+                    modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp),
+                    color = Color(0xAAFF0000),
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Text(
+                        text = "REC %02d:%02d".format(elapsedSeconds / 60, elapsedSeconds % 60),
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding(),
+                color = Color(0xCC121619)
+            ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Задержка старта", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0, 5, 10, 15).forEach { seconds ->
+                        FilterChip(
+                            selected = prepSeconds == seconds,
+                            onClick = { prepSeconds = seconds },
+                            enabled = !isRecording && countdown == 0,
+                            label = { Text("$seconds с") }
+                        )
+                    }
+                }
+
+                if (!permissionsGranted) {
+                    Button(onClick = { permissionLauncher.launch(requiredPermissions) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Разрешить камеру и запись")
+                    }
+                }
+
+                Button(
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                    enabled = permissionsGranted && isLevelOk,
+                    onClick = {
+                        if (isRecording) {
+                            recorder.stopRecording()
+                            isRecording = false
+                        } else if (countdown == 0) {
+                            errorMessage = null
+                            countdownJob = scope.launch {
+                                voice.speakPreparation()
+                                if (prepSeconds > 0) {
+                                    for (left in prepSeconds downTo 1) {
+                                        countdown = left
+                                        delay(1000)
+                                        if (left == 3 || (prepSeconds <= 3 && left == 1)) {
+                                            voice.speakCountdown()
+                                        }
+                                    }
+                                    countdown = 0
+                                }
+                                recorder.startRecording()
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (isRecording) "Остановить запись" else "Записать видео", fontWeight = FontWeight.Bold)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        countdownJob?.cancel()
+                        countdown = 0
+                        if (isRecording) recorder.stopRecording()
+                        onBack()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Назад") }
+
+                errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        }
+        }
+    }
+
+    if (showSaved) {
+        AlertDialog(
+            onDismissRequest = { showSaved = false },
+            title = { Text("Видео сохранено") },
+            text = { Text("Видео сохранено в Галерею (Movies/AI_BikeFit)") },
+            confirmButton = {
+                Button(onClick = {
+                    val uri = savedUri
+                    if (uri != null) {
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "video/*")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(intent)
+                        } catch (e: Exception) {
+                            errorMessage = "Не удалось открыть видео: ${e.message}"
+                        }
+                    }
+                }) { Text("Открыть видео") }
+            },
+            dismissButton = { TextButton(onClick = { showSaved = false }) { Text("Закрыть") } }
+        )
+    }
+}

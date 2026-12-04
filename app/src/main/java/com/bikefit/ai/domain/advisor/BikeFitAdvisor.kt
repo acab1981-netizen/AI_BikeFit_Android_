@@ -9,6 +9,13 @@ enum class BikeType { ROAD, GRAVEL, MTB }
 enum class FlexibilityLevel { LOW, MEDIUM, HIGH }
 enum class Status { OPTIMAL, WARNING, CRITICAL }
 
+/** Цель посадки: сдвигает норму наклона спины. */
+enum class RideGoal {
+    COMFORT, // +4° — расслабленная посадка
+    BALANCED,
+    AERO     // -4° — низкая посадка
+}
+
 data class RiderBikeProfile(
     val heightMm: Int,
     val inseamMm: Int,
@@ -30,7 +37,10 @@ data class FitRecommendation(
     val measuredDeg: Int,
     val targetRange: String,
     val status: Status,
-    val advice: String
+    val advice: String,
+    /** Числовые границы целевой нормы для графической шкалы и PDF. */
+    val minTarget: Float? = null,
+    val maxTarget: Float? = null
 )
 
 /** Контейнер метрик всех снятых/импортированных ракурсов. */
@@ -43,7 +53,11 @@ data class MultiAngleSession(
 )
 
 object BikeFitAdvisor {
-    fun evaluate(metrics: CycleMetrics, profile: RiderBikeProfile): List<FitRecommendation> {
+    fun evaluate(
+        metrics: CycleMetrics,
+        profile: RiderBikeProfile,
+        goal: RideGoal = RideGoal.BALANCED
+    ): List<FitRecommendation> {
         val list = mutableListOf<FitRecommendation>()
         val flexShift = when (profile.flexibility) {
             FlexibilityLevel.LOW -> 4f
@@ -78,7 +92,7 @@ object BikeFitAdvisor {
             else -> FitRecommendation("Высота седла", knee.roundToInt(), "${kMin.toInt()}–${kMax.toInt()}°", Status.OPTIMAL,
                 "Оптимальное разгибание ноги в нижней точке. Регулировка не требуется.")
         }
-        list.add(kneeRec)
+        list.add(kneeRec.copy(minTarget = kMin, maxTarget = kMax))
 
         // 2. Закрытый угол бедра (TDC) + проверка шатунов
         val hipMin = (if (profile.bikeType == BikeType.ROAD) 70f else 74f) + (flexShift * 0.5f)
@@ -103,10 +117,12 @@ object BikeFitAdvisor {
         list.add(
             if (hip < hipMin) {
                 FitRecommendation("Угол бедра в верхней точке", hip.roundToInt(), "> ${hipMin.toInt()}°", Status.WARNING,
-                    "Слишком закрытый угол в верхней мертвой точке.$raiseHint$crankHint")
+                    "Слишком закрытый угол в верхней мертвой точке.$raiseHint$crankHint",
+                    minTarget = hipMin, maxTarget = 95f)
             } else {
                 FitRecommendation("Угол бедра в верхней точке", hip.roundToInt(), "> ${hipMin.toInt()}°", Status.OPTIMAL,
-                    "Свободное прохождение верхней мертвой точки без пережатия.")
+                    "Свободное прохождение верхней мертвой точки без пережатия.",
+                    minTarget = hipMin, maxTarget = 95f)
             }
         )
 
@@ -118,6 +134,27 @@ object BikeFitAdvisor {
         }
         val shoulder = metrics.avgShoulder
         val elbow = metrics.avgElbow
+
+        // Сначала определяем наклон корпуса: советы по выносу не должны противоречить друг другу.
+        val torso = metrics.avgTorso
+        val tShift = when (profile.flexibility) {
+            FlexibilityLevel.LOW -> 4f
+            FlexibilityLevel.MEDIUM -> 0f
+            FlexibilityLevel.HIGH -> -4f
+        } + when (goal) {
+            RideGoal.COMFORT -> 4f
+            RideGoal.BALANCED -> 0f
+            RideGoal.AERO -> -4f
+        }
+        val torsoRange = when (profile.bikeType) {
+            BikeType.ROAD -> 35f..45f
+            BikeType.GRAVEL -> 45f..55f
+            BikeType.MTB -> 50f..65f
+        }
+        val torsoMin = torsoRange.start + tShift
+        val torsoMax = torsoRange.endInclusive + tShift
+        val isTorsoTooLow = metrics.avgTorso < torsoMin
+
         // Уточнение по опциональным параметрам рамы и антропометрии.
         val profileHint = buildString {
             val torso = profile.torsoMm
@@ -143,31 +180,20 @@ object BikeFitAdvisor {
             }
             shoulder < sMin -> {
                 val targetStem = (profile.stemLengthMm + 15).coerceAtMost(140)
-                val spacerNote = if (profile.spacersHeightMm >= 10) " или уберите 10–15 мм колец из-под выноса" else ""
+                val spacerNote = if (!isTorsoTooLow && profile.spacersHeightMm >= 10) {
+                    " или уберите 10–15 мм колец из-под выноса"
+                } else ""
                 FitRecommendation("Длина посадки (Кокпит)", shoulder.roundToInt(), "${sMin.toInt()}–${sMax.toInt()}°", Status.WARNING,
                     "Посадка слишком короткая/вертикальная. Установите вынос ~$targetStem мм (сейчас ${profile.stemLengthMm} мм)$spacerNote.$profileHint")
             }
             else -> FitRecommendation("Длина посадки (Кокпит)", shoulder.roundToInt(), "${sMin.toInt()}–${sMax.toInt()}°", Status.OPTIMAL,
                 "Баланс длины выноса (${profile.stemLengthMm} мм) и сгиба локтя (${elbow.roundToInt()}°) в норме.")
         }
-        list.add(reachAdvice)
+        list.add(reachAdvice.copy(minTarget = sMin, maxTarget = sMax))
 
         // Карточка 4 — наклон корпуса (спины).
-        val torso = metrics.avgTorso
-        val tShift = when (profile.flexibility) {
-            FlexibilityLevel.LOW -> 4f
-            FlexibilityLevel.MEDIUM -> 0f
-            FlexibilityLevel.HIGH -> -4f
-        }
-        val torsoRange = when (profile.bikeType) {
-            BikeType.ROAD -> 35f..45f
-            BikeType.GRAVEL -> 45f..55f
-            BikeType.MTB -> 50f..65f
-        }
-        val torsoMin = torsoRange.start + tShift
-        val torsoMax = torsoRange.endInclusive + tShift
         list.add(
-            when {
+            (when {
                 torso > torsoMax -> {
                     val advice = if (profile.spacersHeightMm >= 10) {
                         "Спина слишком вертикальна. Уберите 10–15 мм колец из-под выноса."
@@ -187,7 +213,7 @@ object BikeFitAdvisor {
                     FitRecommendation("Наклон корпуса (Спина)", torso.roundToInt(), "${torsoMin.toInt()}–${torsoMax.toInt()}°", Status.WARNING, advice)
                 }
                 else -> FitRecommendation("Наклон корпуса (Спина)", torso.roundToInt(), "${torsoMin.toInt()}–${torsoMax.toInt()}°", Status.OPTIMAL, "Наклон корпуса в целевом диапазоне.")
-            }
+            }).copy(minTarget = torsoMin, maxTarget = torsoMax)
         )
 
         return list
@@ -197,11 +223,15 @@ object BikeFitAdvisor {
      * Мультиракурсная оценка. Высота седла считается по ноге с большим разгибанием,
      * чтобы не перерастянуть связки более слабой стороны.
      */
-    fun evaluate(session: MultiAngleSession, profile: RiderBikeProfile): List<FitRecommendation> {
+    fun evaluate(
+        session: MultiAngleSession,
+        profile: RiderBikeProfile,
+        goal: RideGoal = RideGoal.BALANCED
+    ): List<FitRecommendation> {
         val result = mutableListOf<FitRecommendation>()
         val primary = listOfNotNull(session.right, session.left).maxByOrNull { it.avgKneeBdc }
         if (primary != null) {
-            result.addAll(evaluate(primary, profile))
+            result.addAll(evaluate(primary, profile, goal))
         } else {
             result.add(
                 FitRecommendation(
@@ -216,12 +246,14 @@ object BikeFitAdvisor {
         if (right != null && left != null) {
             val kneeDiff = abs(right.avgKneeBdc - left.avgKneeBdc)
             if (kneeDiff >= 4f) {
-                val shortLeg = if (right.avgKneeBdc > left.avgKneeBdc) "правой" else "левой"
+                // Меньший угол разгибания (= более согнутая нога) считаем короткой — под неё и кладём шим.
+                val shortLeg = if (right.avgKneeBdc > left.avgKneeBdc) "левую" else "правую"
                 result.add(
                     FitRecommendation(
                         "Асимметрия разгибания ног", kneeDiff.roundToInt(), "< 4°", Status.WARNING,
                         "Право ${right.avgKneeBdc.roundToInt()}°, лево ${left.avgKneeBdc.roundToInt()}°. " +
-                            "Под ${shortLeg} ногу добавьте шим 2–4 мм под шип или проверьте длину шатунов."
+                            "Под $shortLeg ногу добавьте шим 2–4 мм под шип или проверьте длину шатунов.",
+                        minTarget = 0f, maxTarget = 4f
                     )
                 )
             }
@@ -232,7 +264,8 @@ object BikeFitAdvisor {
                     FitRecommendation(
                         "Скручивание корпуса", maxOf(torsoDiff, shoulderDiff).roundToInt(), "< 5°", Status.WARNING,
                         "Разница наклона спины ${torsoDiff.roundToInt()}° и плеча ${shoulderDiff.roundToInt()}°. " +
-                            "Проверьте симметрию посадки и положение таза на седле."
+                            "Проверьте симметрию посадки и положение таза на седле.",
+                        minTarget = 0f, maxTarget = 5f
                     )
                 )
             }
@@ -245,7 +278,8 @@ object BikeFitAdvisor {
                     FitRecommendation(
                         "Траектория коленей (Вальгус)", (worst * 100).roundToInt(), "< 12%", Status.WARNING,
                         "Колено уходит внутрь по отношению к линии бедро–голеностоп. " +
-                            "Проверьте стельки/поддержку свода стопы, положение шипов или шайбы Q-фактора."
+                            "Проверьте стельки/поддержку свода стопы, положение шипов или шайбы Q-фактора.",
+                        minTarget = 0f, maxTarget = 12f
                     )
                 )
             }
@@ -256,7 +290,8 @@ object BikeFitAdvisor {
                 result.add(
                     FitRecommendation(
                         "Перекос / раскачка таза (вид сзади)", fr.pelvicTiltAmplitudeDeg.roundToInt(), "< 5°", Status.CRITICAL,
-                        "Опустите седло на 5–10 мм и проверьте ровность седла по линии leftHip–rightHip."
+                        "Опустите седло на 5–10 мм и проверьте ровность седла по линии leftHip–rightHip.",
+                        minTarget = 0f, maxTarget = 5f
                     )
                 )
             }

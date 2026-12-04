@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -67,9 +69,11 @@ fun OnboardingScreen(onComplete: (accepted: Boolean) -> Unit) {
 
     val isDisclaimer = page == SLIDES.size
 
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .widthIn(max = 640.dp)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -129,5 +133,6 @@ fun OnboardingScreen(onComplete: (accepted: Boolean) -> Unit) {
                 Text(if (isDisclaimer) "Принимаю" else "Далее")
             }
         }
+    }
     }
 }
