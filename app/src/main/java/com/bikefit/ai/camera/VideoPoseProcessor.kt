@@ -1,18 +1,23 @@
-package com.bikefit.ai.camera
+﻿package com.bikefit.ai.camera
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.PointF
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Log
 import com.bikefit.ai.domain.analysis.AnglePose
 import com.bikefit.ai.domain.analysis.CameraAngle
 import com.bikefit.ai.domain.analysis.CycleDetector
+import com.bikefit.ai.domain.analysis.FramePose
+import com.bikefit.ai.domain.analysis.PoseConfidence
+import com.bikefit.ai.domain.analysis.PoseTrackerEngine
 import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.pose.accurate.AccuratePoseDetectorOptions
 import com.google.mlkit.vision.pose.Pose
 import com.google.mlkit.vision.pose.PoseDetection
 import com.google.mlkit.vision.pose.PoseDetector
+import com.google.mlkit.vision.pose.PoseLandmark
+import com.google.mlkit.vision.pose.accurate.AccuratePoseDetectorOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -24,13 +29,13 @@ import kotlin.coroutines.suspendCoroutine
 data class VideoAnalysisResult(
     val frames: List<AnglePose>,
     val durationMs: Long,
-    /** Подсказка экстрактора: выбран не тот бок (Право/Лево). */
+    /** Hint when user filmed wrong side. */
     val wrongSideHint: String? = null,
-    /** Понятная причина, если кадры не дали полный цикл педалирования. */
+    /** Reason when no full cycle was detected. */
     val failureReason: String? = null
 )
 
-/** Анализ готового видео из галереи без контроля уровня наклона телефона. */
+/** Analyzes imported video frame-by-frame with ML Kit. */
 class VideoPoseProcessor(private val context: Context) {
 
     private val detector: PoseDetector = PoseDetection.getClient(
@@ -46,11 +51,11 @@ class VideoPoseProcessor(private val context: Context) {
         angle: CameraAngle,
         onProgress: (Float) -> Unit
     ): VideoAnalysisResult = withContext(Dispatchers.Default) {
-        check(!closed) { "Обработчик видео уже закрыт" }
+        check(!closed) { "Video processor is closed" }
         val retriever = MediaMetadataRetriever()
         val frames = mutableListOf<AnglePose>()
-        // Сжатое видео и съёмка в полутьме дают меньшую уверенность суставов.
         val extractor = PoseLandmarkExtractor(angle, minLandmarkLikelihood = VIDEO_MIN_LIKELIHOOD)
+        val sideTracker = PoseTrackerEngine()
         var wrongSideHint: String? = null
         var durationMs = 0L
         try {
@@ -58,11 +63,9 @@ class VideoPoseProcessor(private val context: Context) {
             durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
 
-            // Некоторые устройства отдают кадр без поворота — берём угол из метаданных.
             val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
                 ?.toIntOrNull()?.let { ((it % 360) + 360) % 360 } ?: 0
 
-            // Длинное видео: центральный 10-секундный отрезок (исключаем посадку на велосипед).
             val windowMs = if (durationMs > MAX_VIDEO_MS) 10_000L else durationMs.coerceAtLeast(1L)
             val startMs = if (durationMs > MAX_VIDEO_MS) (durationMs - windowMs) / 2L else 0L
             val startUs = startMs * 1000L
@@ -73,16 +76,15 @@ class VideoPoseProcessor(private val context: Context) {
             var processed = 0L
             while (timeUs <= endUs) {
                 ensureActive()
-                // Один повреждённый/тяжёлый кадр не должен закрывать всё приложение.
                 val original = try {
                     retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "Не удалось получить кадр timeUs=$timeUs", e)
+                    Log.w(TAG, "Could not read frame at timeUs=$timeUs", e)
                     null
                 } catch (e: OutOfMemoryError) {
-                    Log.e(TAG, "Недостаточно памяти для кадра timeUs=$timeUs", e)
+                    Log.e(TAG, "OOM reading frame at timeUs=$timeUs", e)
                     null
                 }
 
@@ -92,26 +94,45 @@ class VideoPoseProcessor(private val context: Context) {
                         prepared = scaleDownForAnalysis(original)
                         try {
                             val pose = detect(prepared, rotation)
-                            // InputImage поворачивает координаты — меняем стороны кадра следом.
                             val swapped = rotation == 90 || rotation == 270
                             val frameW = if (swapped) prepared.height else prepared.width
                             val frameH = if (swapped) prepared.width else prepared.height
-                            val result = extractor.extractWithHint(pose, timeUs / 1000L, frameW, frameH)
-                            result.pose?.let { frames.add(it) }
-                            if (wrongSideHint == null) wrongSideHint = result.wrongSideHint
+                            val timestampMs = timeUs / 1000L
+
+                            when (angle) {
+                                CameraAngle.RIGHT_SIDE, CameraAngle.LEFT_SIDE -> {
+                                    val sample = readSideSample(pose, angle, timestampMs)
+                                    val tracked = if (sample == null) {
+                                        sideTracker.onFrameLost(timestampMs)
+                                    } else {
+                                        sideTracker.process(sample.frame, sample.confidence, timestampMs, frameH)
+                                    }
+                                    // Only LOCKED frames are used for cycle detection.
+                                    if (tracked.isLocked && !tracked.isGraceFrame && tracked.frame != null) {
+                                        frames.add(AnglePose.Side(tracked.frame))
+                                    }
+                                    if (wrongSideHint == null) {
+                                        wrongSideHint = wrongSideHintFor(pose, angle)
+                                    }
+                                }
+                                CameraAngle.FRONT, CameraAngle.REAR -> {
+                                    val result = extractor.extractWithHint(pose, timestampMs, frameW, frameH)
+                                    result.pose?.let { frames.add(it) }
+                                    if (wrongSideHint == null) wrongSideHint = result.wrongSideHint
+                                }
+                            }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            Log.w(TAG, "ML Kit пропустил кадр timeUs=$timeUs", e)
+                            Log.w(TAG, "ML Kit failed at timeUs=$timeUs", e)
                         } catch (e: OutOfMemoryError) {
-                            Log.e(TAG, "Недостаточно памяти для ML Kit timeUs=$timeUs", e)
+                            Log.e(TAG, "OOM in ML Kit at timeUs=$timeUs", e)
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: OutOfMemoryError) {
-                        Log.e(TAG, "Не удалось уменьшить кадр timeUs=$timeUs", e)
+                        Log.e(TAG, "OOM scaling frame at timeUs=$timeUs", e)
                     } finally {
-                        // recycle только после завершения async ML Kit Task.
                         if (prepared !== original && !prepared.isRecycled) prepared.recycle()
                         if (!original.isRecycled) original.recycle()
                     }
@@ -121,16 +142,20 @@ class VideoPoseProcessor(private val context: Context) {
                 try {
                     onProgress((processed.toFloat() / totalSteps).coerceIn(0f, 1f))
                 } catch (e: Exception) {
-                    Log.w(TAG, "Ошибка обновления прогресса", e)
+                    Log.w(TAG, "Progress callback failed", e)
                 }
                 timeUs += FRAME_STEP_US
             }
 
-            // Проверяем результат здесь, чтобы UI показал причину, а не «тихий» сбой.
             val cycle = CycleDetector()
+            // Iterate through collected frames to feed them into the cycle detector, 
+            // ensuring only LOCKED frames contribute to the cycle analysis.
             frames.forEach { frame ->
                 when (frame) {
-                    is AnglePose.Side -> cycle.addFrame(frame.frame)
+                    is AnglePose.Side -> {
+                        // Assuming SidePose in video context is stable enough to use as a candidate for locked tracking
+                        cycle.processLockedFrame(frame.frame)
+                    }
                     is AnglePose.FrontRear -> cycle.addFrontRearFrame(frame.frame)
                 }
             }
@@ -145,7 +170,7 @@ class VideoPoseProcessor(private val context: Context) {
                     CameraAngle.FRONT, CameraAngle.REAR -> cycle.analyzeFrontRear() != null
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Ошибка анализа цикла", e)
+                Log.e(TAG, "Cycle analysis failed", e)
                 false
             }
 
@@ -160,12 +185,68 @@ class VideoPoseProcessor(private val context: Context) {
             try {
                 retriever.release()
             } catch (e: Exception) {
-                Log.w(TAG, "Ошибка release MediaMetadataRetriever", e)
+                Log.w(TAG, "Failed to release MediaMetadataRetriever", e)
             }
         }
     }
 
-    /** Уменьшает большие кадры перед ML Kit, уменьшая нагрузку и риск OOM. */
+    private data class SideSample(
+        val frame: FramePose,
+        val confidence: PoseConfidence
+    )
+
+    private fun readSideSample(pose: Pose, angle: CameraAngle, timestampMs: Long): SideSample? {
+        val left = angle != CameraAngle.RIGHT_SIDE
+        fun lm(type: Int): PoseLandmark? = pose.getPoseLandmark(type)
+        val shoulder = lm(if (left) PoseLandmark.LEFT_SHOULDER else PoseLandmark.RIGHT_SHOULDER) ?: return null
+        val elbow = lm(if (left) PoseLandmark.LEFT_ELBOW else PoseLandmark.RIGHT_ELBOW) ?: return null
+        val wrist = lm(if (left) PoseLandmark.LEFT_WRIST else PoseLandmark.RIGHT_WRIST) ?: return null
+        val hip = lm(if (left) PoseLandmark.LEFT_HIP else PoseLandmark.RIGHT_HIP) ?: return null
+        val knee = lm(if (left) PoseLandmark.LEFT_KNEE else PoseLandmark.RIGHT_KNEE) ?: return null
+        val ankle = lm(if (left) PoseLandmark.LEFT_ANKLE else PoseLandmark.RIGHT_ANKLE) ?: return null
+
+        val points = listOf(shoulder, elbow, wrist, hip, knee, ankle)
+        if (points.any { !it.position.isFinite() }) return null
+
+        val frame = FramePose(
+            timestampMs = timestampMs,
+            shoulder = shoulder.position.toPointF(),
+            elbow = elbow.position.toPointF(),
+            wrist = wrist.position.toPointF(),
+            hip = hip.position.toPointF(),
+            knee = knee.position.toPointF(),
+            ankle = ankle.position.toPointF()
+        )
+        val confidence = PoseConfidence(
+            shoulder = shoulder.inFrameLikelihood,
+            elbow = elbow.inFrameLikelihood,
+            wrist = wrist.inFrameLikelihood,
+            hip = hip.inFrameLikelihood,
+            knee = knee.inFrameLikelihood,
+            ankle = ankle.inFrameLikelihood
+        )
+        return SideSample(frame, confidence)
+    }
+
+    private fun wrongSideHintFor(pose: Pose, angle: CameraAngle): String? {
+        val leftHip = pose.getPoseLandmark(PoseLandmark.LEFT_HIP) ?: return null
+        val rightHip = pose.getPoseLandmark(PoseLandmark.RIGHT_HIP) ?: return null
+        val leftZ = leftHip.position3D.z
+        val rightZ = rightHip.position3D.z
+        if (leftZ.isNaN() || rightZ.isNaN()) return null
+        val leftConfidence = listOf(PoseLandmark.LEFT_SHOULDER, PoseLandmark.LEFT_HIP, PoseLandmark.LEFT_KNEE, PoseLandmark.LEFT_ANKLE)
+            .map { pose.getPoseLandmark(it)?.inFrameLikelihood ?: 0f }.average().toFloat()
+        val rightConfidence = listOf(PoseLandmark.RIGHT_SHOULDER, PoseLandmark.RIGHT_HIP, PoseLandmark.RIGHT_KNEE, PoseLandmark.RIGHT_ANKLE)
+            .map { pose.getPoseLandmark(it)?.inFrameLikelihood ?: 0f }.average().toFloat()
+        return when {
+            leftZ < rightZ - SIDE_DEPTH_MARGIN && leftConfidence > rightConfidence && angle == CameraAngle.RIGHT_SIDE ->
+                "В кадре левая сторона — поверните велосипед правой стороной (№2)."
+            rightZ < leftZ - SIDE_DEPTH_MARGIN && rightConfidence > leftConfidence && angle == CameraAngle.LEFT_SIDE ->
+                "В кадре правая сторона — поверните велосипед левой стороной (№1)."
+            else -> null
+        }
+    }
+
     private fun scaleDownForAnalysis(source: Bitmap): Bitmap {
         val maxSide = maxOf(source.width, source.height)
         if (maxSide <= MAX_ANALYSIS_SIDE || source.width <= 0 || source.height <= 0) return source
@@ -175,10 +256,6 @@ class VideoPoseProcessor(private val context: Context) {
         return Bitmap.createScaledBitmap(source, targetWidth, targetHeight, true)
     }
 
-    /**
-     * ML Kit Task нельзя отменить. suspendCoroutine не прерывает ожидание из-за отмены корутины,
-     * поэтому Bitmap гарантированно recycle только после complete, а не во время нативной обработки.
-     */
     private suspend fun detect(bitmap: Bitmap, rotation: Int): Pose = suspendCoroutine { cont ->
         val image = InputImage.fromBitmap(bitmap, rotation)
         val task = detector.process(image)
@@ -198,7 +275,11 @@ class VideoPoseProcessor(private val context: Context) {
         const val MAX_VIDEO_MS = 12_000L
         const val MAX_ANALYSIS_SIDE = 960
         const val VIDEO_MIN_LIKELIHOOD = 0.60f
+        const val SIDE_DEPTH_MARGIN = 0.1f
         const val NO_CYCLE_MESSAGE =
-            "В видео не найдено полных оборотов педалей или выбрана не та сторона (Право/Лево)"
+            "В видео не найден полный цикл педалей — снимите сбоку и крутите педали не менее 4 секунд"
     }
 }
+
+private fun android.graphics.PointF.toPointF(): PointF = PointF(x, y)
+private fun PointF.isFinite(): Boolean = x.isFinite() && y.isFinite()

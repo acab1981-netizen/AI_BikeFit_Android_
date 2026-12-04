@@ -1,7 +1,6 @@
-package com.bikefit.ai.camera
+﻿package com.bikefit.ai.camera
 
 import android.graphics.PointF
-import android.graphics.RectF
 import androidx.annotation.OptIn
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
@@ -9,6 +8,9 @@ import androidx.camera.core.ImageProxy
 import com.bikefit.ai.domain.analysis.AnglePose
 import com.bikefit.ai.domain.analysis.CameraAngle
 import com.bikefit.ai.domain.analysis.FramePose
+import com.bikefit.ai.domain.analysis.PoseConfidence
+import com.bikefit.ai.domain.analysis.PoseTrackerEngine
+import com.bikefit.ai.domain.analysis.TrackedSidePose
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.pose.Pose
 import com.google.mlkit.vision.pose.PoseDetection
@@ -17,26 +19,32 @@ import com.google.mlkit.vision.pose.accurate.AccuratePoseDetectorOptions
 import kotlin.math.hypot
 
 /**
- * Анализ кадра только AccuratePoseDetector в STREAM_MODE.
- *
- * Для боковых ракурсов используется устойчивый tracking:
- * три корректных кадра -> захват роста/ROI и эталонных костей -> EMA,
- * проверка Rigid Bone Check и короткий grace period при кратковременных сбоях ML Kit.
+ * Real-time ML Kit pose analyzer.
+ * Side mode: ML Kit pose -> PoseTrackerEngine (acquisition/lock/EMA/grace) -> UI/CycleDetector.
+ * Front/Rear mode: extractor-based two-side rendering (no side lock).
  */
+import com.bikefit.ai.domain.analysis.CycleDetector // Import CycleDetector here
+// ... [rest of imports]
+
 class PoseAnalyzer(
     angle: CameraAngle,
-    private val onPoseDetected: (AnglePose?, Int, Int, String?) -> Unit,
-    /** AR: сам выбирать более видимый бок, не требовать ручной привязки. */
+    private val onPoseDetected: (AnglePose?, Int, Int, String?, TrackedSidePose?) -> Unit,
+    /** AR: auto-pick closer side instead of fixed side. */
     private val autoDetectSide: Boolean = false,
+    // ADDED: CycleDetector instance for video/realtime analysis integration
+    private val cycleDetector: CycleDetector = CycleDetector(),
     private val onAngleChanged: ((CameraAngle) -> Unit)? = null
 ) : ImageAnalysis.Analyzer {
+// ... [rest of the class]
 
     private val extractor = PoseLandmarkExtractor(
         angle = angle,
-        minLandmarkLikelihood = LOCKED_LANDMARK_LIKELIHOOD
+        minLandmarkLikelihood = PoseTrackerEngine.LOCKED_CONFIDENCE
     ).apply {
         this.autoDetectSide = this@PoseAnalyzer.autoDetectSide
     }
+
+    private val sideTracker = PoseTrackerEngine()
 
     @Volatile
     private var currentAngle: CameraAngle = angle
@@ -44,7 +52,7 @@ class PoseAnalyzer(
     @Volatile
     private var closed = false
 
-    /** Не передаём новый кадр в ML Kit, пока предыдущий ещё не обработан. */
+    /** Prevent ML Kit overload: skip frames while one is in flight. */
     @Volatile
     private var processing = false
 
@@ -54,22 +62,11 @@ class PoseAnalyzer(
             .build()
     )
 
-    // ---- Состояние трекинга боковой цепочки ----
-    @Volatile
-    private var isLocked = false
-    private var consecutiveValidFrames = 0
-    private var lockedRoi: RectF? = null
-    private var baseThighLen = 0f
-    private var baseShinLen = 0f
-    private var lastValidPose: AnglePose? = null
-    private var lastValidTimestampMs = 0L
-
-    /** Смена ракурса без пересоздания CameraX analyzer. */
     fun updateAngle(angle: CameraAngle) {
         if (currentAngle == angle) return
         currentAngle = angle
         extractor.updateAngle(angle)
-        resetSideTracking()
+        sideTracker.reset()
     }
 
     @OptIn(ExperimentalGetImage::class)
@@ -89,7 +86,7 @@ class PoseAnalyzer(
 
         val inputImage = try {
             InputImage.fromMediaImage(mediaImage, rotation)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             imageProxy.close()
             handleNoPose(imgW, imgH)
             return
@@ -110,7 +107,7 @@ class PoseAnalyzer(
                     processing = false
                     imageProxy.close()
                 }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             processing = false
             imageProxy.close()
             handleNoPose(imgW, imgH)
@@ -125,6 +122,7 @@ class PoseAnalyzer(
             if (autoAngle != currentAngle) {
                 currentAngle = autoAngle
                 extractor.updateAngle(autoAngle)
+                sideTracker.reset()
             }
             runCatching { onAngleChanged?.invoke(autoAngle) }
         }
@@ -136,244 +134,121 @@ class PoseAnalyzer(
         }
     }
 
-    /** Для FRONT/REAR не применяем односторонние bone checks. */
     private fun handleFrontRearPose(pose: Pose, timestampMs: Long, imgW: Int, imgH: Int) {
         val result = try {
             extractor.extractWithHint(pose, timestampMs, imgW, imgH)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             PoseLandmarkExtractor.ExtractionResult(null, null)
         }
-        resetSideTracking()
-        emit(result.pose, imgW, imgH, result.wrongSideHint)
+        sideTracker.reset()
+        emit(result.pose, imgW, imgH, result.wrongSideHint, null)
     }
 
-    /** Первичный захват и удержание соответствуют одному выбранному боку. */
     private fun handleSidePose(pose: Pose, timestampMs: Long, imgW: Int, imgH: Int) {
-        val side = readSide(
-            pose = pose,
-            angle = currentAngle,
-            imageWidth = imgW,
-            imageHeight = imgH,
-            minLikelihood = if (isLocked) LOCKED_LANDMARK_LIKELIHOOD else ACQUISITION_LANDMARK_LIKELIHOOD,
-            requireFullBodyOnAcquisition = !isLocked
-        )
+        val sample = readSideSample(pose, currentAngle, timestampMs)
+        val wrongSideHint = if (!autoDetectSide) wrongSideHint(pose) else null
 
-        val extracted = try {
-            extractor.extractWithHint(pose, timestampMs, imgW, imgH)
-        } catch (e: Exception) {
-            PoseLandmarkExtractor.ExtractionResult(null, null)
-        }
-        val extractedSide = (extracted.pose as? AnglePose.Side)?.frame
-        val wrongSideHint = extracted.wrongSideHint
-
-        if (side == null || extractedSide == null) {
-            onSideFrameInvalid(timestampMs, imgW, imgH, wrongSideHint)
-            return
-        }
-
-        if (!isLocked) {
-            // После трёх корректных кадров подряд запоминаем ROI и длины костей.
-            consecutiveValidFrames++
-            if (consecutiveValidFrames >= REQUIRED_ACQUISITION_FRAMES) {
-                lockedRoi = expandedPersonBounds(pose, imgW, imgH)
-                baseThighLen = side.thighLen
-                baseShinLen = side.shinLen
-                isLocked = lockedRoi != null && baseThighLen > MIN_BONE_LENGTH_PX && baseShinLen > MIN_BONE_LENGTH_PX
-                if (!isLocked) consecutiveValidFrames = REQUIRED_ACQUISITION_FRAMES - 1
-            }
+        val tracked = if (sample == null) {
+            sideTracker.onFrameLost(timestampMs)
         } else {
-            val roi = lockedRoi
-            val hipCenterX = side.hip.x
-            val hipCenterY = side.hip.y
-            val roiOk = roi != null && roi.contains(hipCenterX, hipCenterY)
-            val thighRatio = if (baseThighLen > MIN_BONE_LENGTH_PX) side.thighLen / baseThighLen else Float.MAX_VALUE
-            val shinRatio = if (baseShinLen > MIN_BONE_LENGTH_PX) side.shinLen / baseShinLen else Float.MAX_VALUE
-            val bonesOk = thighRatio in MIN_BONE_RATIO..MAX_BONE_RATIO &&
-                shinRatio in MIN_BONE_RATIO..MAX_BONE_RATIO
-
-            if (!roiOk || !bonesOk) {
-                onSideFrameInvalid(timestampMs, imgW, imgH, wrongSideHint)
-                return
-            }
+            sideTracker.process(
+                frame = sample.frame,
+                confidence = sample.confidence,
+                timestampMs = timestampMs,
+                imageHeight = imgH
+            )
         }
 
-        val current = AnglePose.Side(extractedSide)
-        val smoothed = smoothAnglePose(lastValidPose, current)
-        lastValidPose = smoothed
-        lastValidTimestampMs = timestampMs
-        emit(smoothed, imgW, imgH, wrongSideHint)
-    }
-
-    /** Моргание ML Kit на 1–5 кадрах не должно убирать скелет. */
-    private fun onSideFrameInvalid(
-        timestampMs: Long,
-        imgW: Int,
-        imgH: Int,
-        wrongSideHint: String?
-    ) {
-        if (!isLocked) {
-            consecutiveValidFrames = 0
-            lastValidPose = null
-            lastValidTimestampMs = 0L
-        }
-
-        val cached = lastValidPose
-        if (isLocked && cached != null && timestampMs - lastValidTimestampMs <= GRACE_PERIOD_MS) {
-            emit(cached, imgW, imgH, wrongSideHint)
-            return
-        }
-
-        if (isLocked) resetSideTracking()
-        emit(null, imgW, imgH, wrongSideHint)
+        val poseOut = tracked.frame?.let { AnglePose.Side(it) }
+        emit(poseOut, imgW, imgH, wrongSideHint, tracked)
     }
 
     private fun handleNoPose(imgW: Int, imgH: Int) {
         if (isSideMode()) {
-            onSideFrameInvalid(System.currentTimeMillis(), imgW, imgH, null)
+            val tracked = sideTracker.onFrameLost(System.currentTimeMillis())
+            emit(tracked.frame?.let { AnglePose.Side(it) }, imgW, imgH, null, tracked)
         } else {
-            emit(null, imgW, imgH, null)
+            emit(null, imgW, imgH, null, null)
         }
-    }
-
-    private fun resetSideTracking() {
-        isLocked = false
-        consecutiveValidFrames = 0
-        lockedRoi = null
-        baseThighLen = 0f
-        baseShinLen = 0f
-        lastValidPose = null
-        lastValidTimestampMs = 0L
     }
 
     private fun isSideMode(): Boolean =
         currentAngle == CameraAngle.RIGHT_SIDE || currentAngle == CameraAngle.LEFT_SIDE || autoDetectSide
 
-    /** EMA: prev * 0.55 + curr * 0.45 для всех координат скелета. */
-    private fun smoothAnglePose(previous: AnglePose?, current: AnglePose): AnglePose {
-        val prev = (previous as? AnglePose.Side)?.frame ?: return current
-        val curr = (current as? AnglePose.Side)?.frame ?: return current
-        return AnglePose.Side(
-            FramePose(
-                timestampMs = curr.timestampMs,
-                shoulder = smoothPoint(prev.shoulder, curr.shoulder),
-                elbow = smoothPoint(prev.elbow, curr.elbow),
-                wrist = smoothPoint(prev.wrist, curr.wrist),
-                hip = smoothPoint(prev.hip, curr.hip),
-                knee = smoothPoint(prev.knee, curr.knee),
-                ankle = smoothPoint(prev.ankle, curr.ankle)
-            )
-        )
-    }
-
-    private fun smoothPoint(previous: PointF, current: PointF): PointF = PointF(
-        previous.x * PREVIOUS_WEIGHT + current.x * CURRENT_WEIGHT,
-        previous.y * PREVIOUS_WEIGHT + current.y * CURRENT_WEIGHT
+    private data class SideSample(
+        val frame: FramePose,
+        val confidence: PoseConfidence
     )
 
-    private data class SideState(
-        val noseY: Float,
-        val shoulder: PointF,
-        val hip: PointF,
-        val knee: PointF,
-        val ankle: PointF,
-        val thighLen: Float,
-        val shinLen: Float
-    )
-
-    /** Проверка уверенности, полного роста, вертикальной цепочки и Rigid Bone Check. */
-    private fun readSide(
-        pose: Pose,
-        angle: CameraAngle,
-        imageWidth: Int,
-        imageHeight: Int,
-        minLikelihood: Float,
-        requireFullBodyOnAcquisition: Boolean
-    ): SideState? {
-        if (imageWidth <= 0 || imageHeight <= 0) return null
+    private fun readSideSample(pose: Pose, angle: CameraAngle, timestampMs: Long): SideSample? {
         val left = angle != CameraAngle.RIGHT_SIDE
 
-        val nose = pose.getPoseLandmark(PoseLandmark.NOSE)
-        val leftEar = pose.getPoseLandmark(PoseLandmark.LEFT_EAR)
-        val rightEar = pose.getPoseLandmark(PoseLandmark.RIGHT_EAR)
-        val noseOk = nose != null && nose.inFrameLikelihood > minLikelihood
-        val earOk = (leftEar != null && leftEar.inFrameLikelihood > minLikelihood) ||
-            (rightEar != null && rightEar.inFrameLikelihood > minLikelihood)
-        if (!noseOk && !earOk) return null
+        fun lm(type: Int): PoseLandmark? = pose.getPoseLandmark(type)
 
-        val shoulderLm = pose.getPoseLandmark(if (left) PoseLandmark.LEFT_SHOULDER else PoseLandmark.RIGHT_SHOULDER)
-            ?: return null
-        val hipLm = pose.getPoseLandmark(if (left) PoseLandmark.LEFT_HIP else PoseLandmark.RIGHT_HIP)
-            ?: return null
-        val kneeLm = pose.getPoseLandmark(if (left) PoseLandmark.LEFT_KNEE else PoseLandmark.RIGHT_KNEE)
-            ?: return null
-        val ankleLm = pose.getPoseLandmark(if (left) PoseLandmark.LEFT_ANKLE else PoseLandmark.RIGHT_ANKLE)
-            ?: return null
+        val shoulder = lm(if (left) PoseLandmark.LEFT_SHOULDER else PoseLandmark.RIGHT_SHOULDER) ?: return null
+        val elbow = lm(if (left) PoseLandmark.LEFT_ELBOW else PoseLandmark.RIGHT_ELBOW) ?: return null
+        val wrist = lm(if (left) PoseLandmark.LEFT_WRIST else PoseLandmark.RIGHT_WRIST) ?: return null
+        val hip = lm(if (left) PoseLandmark.LEFT_HIP else PoseLandmark.RIGHT_HIP) ?: return null
+        val knee = lm(if (left) PoseLandmark.LEFT_KNEE else PoseLandmark.RIGHT_KNEE) ?: return null
+        val ankle = lm(if (left) PoseLandmark.LEFT_ANKLE else PoseLandmark.RIGHT_ANKLE) ?: return null
 
-        val minBodyLikelihood = minOf(
-            shoulderLm.inFrameLikelihood,
-            hipLm.inFrameLikelihood,
-            kneeLm.inFrameLikelihood,
-            ankleLm.inFrameLikelihood
+        val points = listOf(shoulder, elbow, wrist, hip, knee, ankle)
+        if (points.any { !it.position.isFinite() }) return null
+
+        val frame = FramePose(
+            timestampMs = timestampMs,
+            shoulder = shoulder.position.toPointF(),
+            elbow = elbow.position.toPointF(),
+            wrist = wrist.position.toPointF(),
+            hip = hip.position.toPointF(),
+            knee = knee.position.toPointF(),
+            ankle = ankle.position.toPointF()
         )
-        if (minBodyLikelihood < minLikelihood ||
-            (requireFullBodyOnAcquisition && minBodyLikelihood <= minLikelihood)
-        ) {
-            return null
-        }
-
-        val shoulder = shoulderLm.position.toCopy()
-        val hip = hipLm.position.toCopy()
-        val knee = kneeLm.position.toCopy()
-        val ankle = ankleLm.position.toCopy()
-        if (!shoulder.isFinite() || !hip.isFinite() || !knee.isFinite() || !ankle.isFinite()) return null
-
-        // Для захвата требуем строгий порядок сверху вниз и разумный размер силуэта.
-        if (requireFullBodyOnAcquisition) {
-            val nosePosition = nose?.takeIf { noseOk }?.position?.takeIf { it.isFinite() }
-            val earPosition = when {
-                leftEar != null && leftEar.inFrameLikelihood > minLikelihood -> leftEar.position.takeIf { it.isFinite() }
-                rightEar != null && rightEar.inFrameLikelihood > minLikelihood -> rightEar.position.takeIf { it.isFinite() }
-                else -> null
-            }
-            val noseY = nosePosition?.y ?: earPosition?.y ?: return null
-            val silhouetteRatio = kotlin.math.abs(ankle.y - noseY) / imageHeight.toFloat()
-            if (silhouetteRatio !in MIN_SILHOUETTE_RATIO..MAX_SILHOUETTE_RATIO) return null
-            if (!(noseY < shoulder.y && shoulder.y < hip.y && hip.y < knee.y && knee.y < ankle.y)) return null
-        }
-
-        val thighLen = distance(hip, knee)
-        val shinLen = distance(knee, ankle)
-        if (thighLen < MIN_BONE_LENGTH_PX || shinLen < MIN_BONE_LENGTH_PX) return null
-
-        val noseY = nose?.position?.takeIf { it.isFinite() }?.y ?: shoulder.y
-        return SideState(noseY, shoulder, hip, knee, ankle, thighLen, shinLen)
+        val confidence = PoseConfidence(
+            shoulder = shoulder.inFrameLikelihood,
+            elbow = elbow.inFrameLikelihood,
+            wrist = wrist.inFrameLikelihood,
+            hip = hip.inFrameLikelihood,
+            knee = knee.inFrameLikelihood,
+            ankle = ankle.inFrameLikelihood
+        )
+        return SideSample(frame, confidence)
     }
 
-    /** Ограничивающая рамка вокруг человека + запас 20%, clamp по кадру. */
-    private fun expandedPersonBounds(pose: Pose, imageWidth: Int, imageHeight: Int): RectF? {
-        val points = pose.getAllPoseLandmarks()
-            .asSequence()
-            .filter { it.inFrameLikelihood >= LOCKED_LANDMARK_LIKELIHOOD }
-            .map { it.position }
-            .filter { it.isFinite() }
-            .toList()
-        if (points.isEmpty()) return null
+    /** Hint when camera shows the opposite side. */
+    private fun wrongSideHint(pose: Pose): String? {
+        val leftHip = pose.getPoseLandmark(PoseLandmark.LEFT_HIP) ?: return null
+        val rightHip = pose.getPoseLandmark(PoseLandmark.RIGHT_HIP) ?: return null
+        val leftZ = leftHip.position3D.z
+        val rightZ = rightHip.position3D.z
+        if (leftZ.isNaN() || rightZ.isNaN()) return null
+        val leftConfidence = sideConfidence(pose, left = true)
+        val rightConfidence = sideConfidence(pose, left = false)
+        return when {
+            leftZ < rightZ - SIDE_DEPTH_MARGIN &&
+                leftConfidence > rightConfidence &&
+                currentAngle == CameraAngle.RIGHT_SIDE ->
+                "В кадре левая сторона — поверните велосипед правой стороной (№2)."
 
-        var left = points.minOf { it.x }
-        var top = points.minOf { it.y }
-        var right = points.maxOf { it.x }
-        var bottom = points.maxOf { it.y }
-        val padX = (right - left) * ROI_PADDING
-        val padY = (bottom - top) * ROI_PADDING
-        left = (left - padX).coerceIn(0f, imageWidth.toFloat())
-        top = (top - padY).coerceIn(0f, imageHeight.toFloat())
-        right = (right + padX).coerceIn(0f, imageWidth.toFloat())
-        bottom = (bottom + padY).coerceIn(0f, imageHeight.toFloat())
-        if (right <= left || bottom <= top) return null
-        return RectF(left, top, right, bottom)
+            rightZ < leftZ - SIDE_DEPTH_MARGIN &&
+                rightConfidence > leftConfidence &&
+                currentAngle == CameraAngle.LEFT_SIDE ->
+                "В кадре правая сторона — поверните велосипед левой стороной (№1)."
+
+            else -> null
+        }
     }
 
-    /** Ближний бок: сначала достоверность цепочки, затем глубина ML Kit. */
+    private fun sideConfidence(pose: Pose, left: Boolean): Float {
+        val landmarks = if (left) {
+            intArrayOf(PoseLandmark.LEFT_SHOULDER, PoseLandmark.LEFT_HIP, PoseLandmark.LEFT_KNEE, PoseLandmark.LEFT_ANKLE)
+        } else {
+            intArrayOf(PoseLandmark.RIGHT_SHOULDER, PoseLandmark.RIGHT_HIP, PoseLandmark.RIGHT_KNEE, PoseLandmark.RIGHT_ANKLE)
+        }
+        return landmarks.map { pose.getPoseLandmark(it)?.inFrameLikelihood ?: 0f }.average().toFloat()
+    }
+
+    /** Pick closest side: more visible landmarks wins, Z is tie-breaker. */
     private fun closestSide(pose: Pose): CameraAngle {
         val leftScore = sideScore(pose, left = true)
         val rightScore = sideScore(pose, left = false)
@@ -388,48 +263,45 @@ class PoseAnalyzer(
     }
 
     private fun sideScore(pose: Pose, left: Boolean): Float {
-        val ids = if (left) intArrayOf(
-            PoseLandmark.LEFT_SHOULDER, PoseLandmark.LEFT_ELBOW, PoseLandmark.LEFT_WRIST,
-            PoseLandmark.LEFT_HIP, PoseLandmark.LEFT_KNEE, PoseLandmark.LEFT_ANKLE
-        ) else intArrayOf(
-            PoseLandmark.RIGHT_SHOULDER, PoseLandmark.RIGHT_ELBOW, PoseLandmark.RIGHT_WRIST,
-            PoseLandmark.RIGHT_HIP, PoseLandmark.RIGHT_KNEE, PoseLandmark.RIGHT_ANKLE
-        )
+        val ids = if (left) {
+            intArrayOf(
+                PoseLandmark.LEFT_SHOULDER, PoseLandmark.LEFT_ELBOW, PoseLandmark.LEFT_WRIST,
+                PoseLandmark.LEFT_HIP, PoseLandmark.LEFT_KNEE, PoseLandmark.LEFT_ANKLE
+            )
+        } else {
+            intArrayOf(
+                PoseLandmark.RIGHT_SHOULDER, PoseLandmark.RIGHT_ELBOW, PoseLandmark.RIGHT_WRIST,
+                PoseLandmark.RIGHT_HIP, PoseLandmark.RIGHT_KNEE, PoseLandmark.RIGHT_ANKLE
+            )
+        }
         return ids.map { pose.getPoseLandmark(it)?.inFrameLikelihood ?: 0f }.average().toFloat()
     }
 
-    private fun emit(pose: AnglePose?, imgW: Int, imgH: Int, wrongSideHint: String?) {
+    private fun emit(
+        pose: AnglePose?,
+        imgW: Int,
+        imgH: Int,
+        wrongSideHint: String?,
+        tracked: TrackedSidePose?
+    ) {
         if (closed) return
-        runCatching { onPoseDetected(pose, imgW, imgH, wrongSideHint) }
+        runCatching { onPoseDetected(pose, imgW, imgH, wrongSideHint, tracked) }
     }
 
     fun close() {
         if (closed) return
         closed = true
         processing = false
-        resetSideTracking()
+        sideTracker.reset()
         runCatching { detector.close() }
     }
 
     private companion object {
-        const val ACQUISITION_LANDMARK_LIKELIHOOD = 0.65f
-        const val LOCKED_LANDMARK_LIKELIHOOD = 0.45f
-        const val REQUIRED_ACQUISITION_FRAMES = 3
-        const val MIN_SILHOUETTE_RATIO = 0.35f
-        const val MAX_SILHOUETTE_RATIO = 0.95f
-        const val MIN_BONE_RATIO = 0.70f
-        const val MAX_BONE_RATIO = 1.30f
-        const val MIN_BONE_LENGTH_PX = 1f
-        const val ROI_PADDING = 0.20f
-        const val GRACE_PERIOD_MS = 400L
-        const val PREVIOUS_WEIGHT = 0.55f
-        const val CURRENT_WEIGHT = 0.45f
+        const val SIDE_DEPTH_MARGIN = 0.1f
     }
 }
 
-private fun PointF.toCopy(): PointF = PointF(x, y)
+private fun android.graphics.PointF.toPointF(): PointF = PointF(x, y)
 
 private fun PointF.isFinite(): Boolean = x.isFinite() && y.isFinite()
 
-private fun distance(a: PointF, b: PointF): Float =
-    hypot((a.x - b.x).toDouble(), (a.y - b.y).toDouble()).toFloat()

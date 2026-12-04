@@ -1,4 +1,4 @@
-package com.bikefit.ai.camera
+﻿package com.bikefit.ai.camera
 
 import android.content.ContentValues
 import android.content.Context
@@ -38,8 +38,8 @@ import kotlin.math.roundToInt
 
 /**
  * CameraX + ML Kit + OverlayEffect recorder.
- * Оверлей получает те же кадры, которые пишутся в MP4, поэтому скелет и углы
- * сохраняются в видеофайл, а не только показываются на превью.
+ * РћРІРµСЂР»РµР№ РїРѕР»СѓС‡Р°РµС‚ С‚Рµ Р¶Рµ РєР°РґСЂС‹, РєРѕС‚РѕСЂС‹Рµ РїРёС€СѓС‚СЃСЏ РІ MP4, РїРѕСЌС‚РѕРјСѓ СЃРєРµР»РµС‚ Рё СѓРіР»С‹
+ * СЃРѕС…СЂР°РЅСЏСЋС‚СЃСЏ РІ РІРёРґРµРѕС„Р°Р№Р», Р° РЅРµ С‚РѕР»СЊРєРѕ РїРѕРєР°Р·С‹РІР°СЋС‚СЃСЏ РЅР° РїСЂРµРІСЊСЋ.
  */
 class ArVideoRecorder(
     private val context: Context,
@@ -58,14 +58,14 @@ class ArVideoRecorder(
         CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE,
         2,
         mainHandler
-    ) { error -> onError?.invoke(error.message ?: "Ошибка оверлея") }
+    ) { error -> onError?.invoke(error.message ?: "РћС€РёР±РєР° РѕРІРµСЂР»РµСЏ") }
 
     private var poseAnalyzer: PoseAnalyzer? = null
     private var cameraProvider: ProcessCameraProvider? = null
     private var activeRecording: Recording? = null
     private var outputFileName = ""
 
-    /** Актуальная ближняя сторона тела; обновляется для каждого кадра. */
+    /** РђРєС‚СѓР°Р»СЊРЅР°СЏ Р±Р»РёР¶РЅСЏСЏ СЃС‚РѕСЂРѕРЅР° С‚РµР»Р°; РѕР±РЅРѕРІР»СЏРµС‚СЃСЏ РґР»СЏ РєР°Р¶РґРѕРіРѕ РєР°РґСЂР°. */
     @Volatile
     private var latestPose: FramePose? = null
     @Volatile
@@ -132,12 +132,14 @@ class ArVideoRecorder(
                     .build()
                 val analyzer = PoseAnalyzer(
                     angle = CameraAngle.RIGHT_SIDE,
-                    onPoseDetected = { pose, width, height, _ ->
+                    onPoseDetected = { pose, width, height, _, tracked ->
                         imageWidth = width
                         imageHeight = height
-                        when (pose) {
-                            is AnglePose.Side -> latestPose = pose.frame
-                            else -> latestPose = null
+                        val trackedFrame = tracked?.frame
+                        latestPose = when {
+                            trackedFrame != null -> trackedFrame
+                            pose is AnglePose.Side -> pose.frame
+                            else -> null
                         }
                     },
                     autoDetectSide = true,
@@ -161,7 +163,7 @@ class ArVideoRecorder(
                     useCaseGroup
                 )
             } catch (e: Exception) {
-                onError?.invoke("Ошибка запуска камеры: ${e.message}")
+                onError?.invoke("РћС€РёР±РєР° Р·Р°РїСѓСЃРєР° РєР°РјРµСЂС‹: ${e.message}")
             }
         }, mainExecutor)
     }
@@ -188,7 +190,7 @@ class ArVideoRecorder(
             onRecordingChanged?.invoke(true)
         } catch (e: Exception) {
             activeRecording = null
-            onError?.invoke("Не удалось начать запись: ${e.message}")
+            onError?.invoke("РќРµ СѓРґР°Р»РѕСЃСЊ РЅР°С‡Р°С‚СЊ Р·Р°РїРёСЃСЊ: ${e.message}")
         }
     }
 
@@ -203,7 +205,7 @@ class ArVideoRecorder(
                 activeRecording = null
                 onRecordingChanged?.invoke(false)
                 if (event.hasError()) {
-                    onError?.invoke("Запись не сохранена: ${event.cause?.message ?: event.error}")
+                    onError?.invoke("Р—Р°РїРёСЃСЊ РЅРµ СЃРѕС…СЂР°РЅРµРЅР°: ${event.cause?.message ?: event.error}")
                 } else {
                     onVideoSaved?.invoke(event.outputResults.outputUri)
                 }
@@ -255,9 +257,9 @@ class ArVideoRecorder(
         val right = canvasWidth - 24f
         val hudHeight = 142f
         canvas.drawRoundRect(left, top, right.coerceAtLeast(left + 200f), top + hudHeight, 18f, 18f, hudPaint)
-        canvas.drawText("Колено: $kneeDeg°", left + 18f, top + 38f, textPaint)
-        canvas.drawText("Бедро: $hipDeg°", left + 18f, top + 78f, textPaint)
-        canvas.drawText("Спина: $spineDeg°", left + 18f, top + 118f, textPaint)
+        canvas.drawText("Knee: $kneeDeg°", left + 18f, top + 38f, textPaint)
+        canvas.drawText("Hip: $hipDeg°", left + 18f, top + 78f, textPaint)
+        canvas.drawText("Torso: $spineDeg°", left + 18f, top + 118f, textPaint)
         drawWatermark(canvasWidth, canvasHeight, canvas)
     }
 
@@ -271,3 +273,4 @@ class ArVideoRecorder(
         canvas.drawText("AI BikeFit", 24f, canvasHeight - 24f, smallTextPaint)
     }
 }
+

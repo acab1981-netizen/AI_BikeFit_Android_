@@ -1,4 +1,4 @@
-package com.bikefit.ai.viewmodel
+﻿package com.bikefit.ai.viewmodel
 
 import android.graphics.PointF
 import android.util.Log
@@ -27,6 +27,9 @@ import com.bikefit.ai.domain.analysis.CameraAngle
 import com.bikefit.ai.domain.analysis.CycleDetector
 import com.bikefit.ai.domain.analysis.FramePose
 import com.bikefit.ai.domain.analysis.FrontRearPose
+import com.bikefit.ai.domain.analysis.LiveAngleStats
+import com.bikefit.ai.domain.analysis.TrackedSidePose
+import com.bikefit.ai.domain.analysis.TrackerState
 import com.bikefit.ai.voice.VoiceAssistant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -39,12 +42,12 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-/** Порог смещения плеча/бедра между кадрами, выше которого сглаживание не применяется. */
+/** ╨Я╨╛╤А╨╛╨│ ╤Б╨╝╨╡╤Й╨╡╨╜╨╕╤П ╨┐╨╗╨╡╤З╨░/╨▒╨╡╨┤╤А╨░ ╨╝╨╡╨╢╨┤╤Г ╨║╨░╨┤╤А╨░╨╝╨╕, ╨▓╤Л╤И╨╡ ╨║╨╛╤В╨╛╤А╨╛╨│╨╛ ╤Б╨│╨╗╨░╨╢╨╕╨▓╨░╨╜╨╕╨╡ ╨╜╨╡ ╨┐╤А╨╕╨╝╨╡╨╜╤П╨╡╤В╤Б╤П. */
 private const val MAX_SKELETON_SHIFT_PX = 40.0
 
 data class BikeFitUiState(
     val isLoading: Boolean = false,
-    /** Подготовка перед стартом: кадры ещё не идут в детектор. */
+    /** ╨Я╨╛╨┤╨│╨╛╤В╨╛╨▓╨║╨░ ╨┐╨╡╤А╨╡╨┤ ╤Б╤В╨░╤А╤В╨╛╨╝: ╨║╨░╨┤╤А╤Л ╨╡╤Й╤С ╨╜╨╡ ╨╕╨┤╤Г╤В ╨▓ ╨┤╨╡╤В╨╡╨║╤В╨╛╤А. */
     val isCountingDown: Boolean = false,
     val prepSecondsLeft: Int = 10,
     val prepSeconds: Int = 10,
@@ -54,16 +57,18 @@ data class BikeFitUiState(
     val secondsLeft: Int = 10,
     val selectedAngle: CameraAngle = CameraAngle.RIGHT_SIDE,
     val capturedAngles: Set<CameraAngle> = emptySet(),
-    val importProgress: Float? = null, // null — импорт не идёт
+    val importProgress: Float? = null, // null тАФ ╨╕╨╝╨┐╨╛╤А╤В ╨╜╨╡ ╨╕╨┤╤С╤В
     val lastPose: FramePose? = null,
     val lastFrontRearPose: FrontRearPose? = null,
+    val lastTrackedPose: TrackedSidePose? = null,
+    val liveAngleStats: LiveAngleStats? = null,
     val imageWidth: Int = 0,
     val imageHeight: Int = 0,
     val recommendations: List<FitRecommendation> = emptyList(),
-    /** Время сохранённого замера (для корректной даты в повторном PDF). */
+    /** ╨Т╤А╨╡╨╝╤П ╤Б╨╛╤Е╤А╨░╨╜╤С╨╜╨╜╨╛╨│╨╛ ╨╖╨░╨╝╨╡╤А╨░ (╨┤╨╗╤П ╨║╨╛╤А╤А╨╡╨║╤В╨╜╨╛╨╣ ╨┤╨░╤В╤Л ╨▓ ╨┐╨╛╨▓╤В╨╛╤А╨╜╨╛╨╝ PDF). */
     val reportTimestampMs: Long = 0L,
     val errorMessage: String? = null,
-    /** Подсказка: в кадре виден другой бок, нужно переключить чип Право/Лево. */
+    /** ╨Я╨╛╨┤╤Б╨║╨░╨╖╨║╨░: ╨▓ ╨║╨░╨┤╤А╨╡ ╨▓╨╕╨┤╨╡╨╜ ╨┤╤А╤Г╨│╨╛╨╣ ╨▒╨╛╨║, ╨╜╤Г╨╢╨╜╨╛ ╨┐╨╡╤А╨╡╨║╨╗╤О╤З╨╕╤В╤М ╤З╨╕╨┐ ╨Я╤А╨░╨▓╨╛/╨Ы╨╡╨▓╨╛. */
     val wrongSideHint: String? = null
 )
 
@@ -71,7 +76,7 @@ class BikeFitViewModel(
     private val videoProcessor: VideoPoseProcessor? = null,
     private val profileDao: RiderProfileDao? = null,
     private val fitSessionDao: FitSessionDao? = null,
-    /** Офлайн голосовой помощник; null в тестах. */
+    /** ╨Ю╤Д╨╗╨░╨╣╨╜ ╨│╨╛╨╗╨╛╤Б╨╛╨▓╨╛╨╣ ╨┐╨╛╨╝╨╛╤Й╨╜╨╕╨║; null ╨▓ ╤В╨╡╤Б╤В╨░╤Е. */
     private val voice: VoiceAssistant? = null
 ) : ViewModel() {
     private var importVideoJob: Job? = null
@@ -99,7 +104,7 @@ class BikeFitViewModel(
     private val _uiState = MutableStateFlow(BikeFitUiState())
     val uiState: StateFlow<BikeFitUiState> = _uiState
 
-    /** История замеров для экрана HistoryScreen. */
+    /** ╨Ш╤Б╤В╨╛╤А╨╕╤П ╨╖╨░╨╝╨╡╤А╨╛╨▓ ╨┤╨╗╤П ╤Н╨║╤А╨░╨╜╨░ HistoryScreen. */
     val history: Flow<List<FitSessionEntity>> = fitSessionDao?.getAllFlow() ?: flowOf(emptyList())
 
     private val cycleDetector = CycleDetector()
@@ -109,28 +114,27 @@ class BikeFitViewModel(
         pose: AnglePose?,
         width: Int,
         height: Int,
-        wrongSideHint: String? = null
+        wrongSideHint: String? = null,
+        trackedSidePose: TrackedSidePose? = null
     ) {
         lastAnglePose = pose
-        // Каждый проанализированный кадр за 10 секунд учитывается в контроле качества.
         if (_uiState.value.isRecording) {
             totalFramesInMeasurement++
             if (pose != null) validFramesInMeasurement++
         }
         val side = (pose as? AnglePose.Side)?.frame
-        // EMA: сглаживаем только небольшое дрожание между соседними кадрами.
-        val smoothedSide = side?.let { smoothFramePose(_uiState.value.lastPose, it) }
         val frontRear = (pose as? AnglePose.FrontRear)?.frame
         _uiState.value = _uiState.value.copy(
-            lastPose = smoothedSide,
+            lastPose = side,
             lastFrontRearPose = frontRear,
+            lastTrackedPose = trackedSidePose,
             imageWidth = width,
             imageHeight = height,
             wrongSideHint = wrongSideHint
         )
     }
 
-    /** Угол наклона телефона из сенсора (второй входной поток). */
+    /** Tilt from sensor. */
     fun calculateTiltFromSensor(tiltDegrees: Float) {
         val now = System.currentTimeMillis()
         if (abs(tiltDegrees - lastTiltValue) < 0.5f && now - lastTiltUpdateMs < 100) return
@@ -150,7 +154,7 @@ class BikeFitViewModel(
         )
     }
 
-    /** Закрывает диалог ошибки, не сбрасывая остальное состояние. */
+    /** ╨Ч╨░╨║╤А╤Л╨▓╨░╨╡╤В ╨┤╨╕╨░╨╗╨╛╨│ ╨╛╤И╨╕╨▒╨║╨╕, ╨╜╨╡ ╤Б╨▒╤А╨░╤Б╤Л╨▓╨░╤П ╨╛╤Б╤В╨░╨╗╤М╨╜╨╛╨╡ ╤Б╨╛╤Б╤В╨╛╤П╨╜╨╕╨╡. */
     fun clearErrorMessage() {
         _uiState.value = _uiState.value.copy(errorMessage = null)
     }
@@ -194,7 +198,7 @@ class BikeFitViewModel(
         )
     }
 
-    /** AR/экспресс: обновить сторону без сброса текущего измерения. */
+    /** AR/╤Н╨║╤Б╨┐╤А╨╡╤Б╤Б: ╨╛╨▒╨╜╨╛╨▓╨╕╤В╤М ╤Б╤В╨╛╤А╨╛╨╜╤Г ╨▒╨╡╨╖ ╤Б╨▒╤А╨╛╤Б╨░ ╤В╨╡╨║╤Г╤Й╨╡╨│╨╛ ╨╕╨╖╨╝╨╡╤А╨╡╨╜╨╕╤П. */
     fun updateAutoAngle(angle: CameraAngle) {
         if (_uiState.value.selectedAngle == angle) return
         _uiState.value = _uiState.value.copy(selectedAngle = angle, wrongSideHint = null)
@@ -226,7 +230,7 @@ class BikeFitViewModel(
         lastAnglePose = null
         totalFramesInMeasurement = 0
         validFramesInMeasurement = 0
-        // Не записываем старые кадры предыдущего замера в новый ролик.
+        // ╨Э╨╡ ╨╖╨░╨┐╨╕╤Б╤Л╨▓╨░╨╡╨╝ ╤Б╤В╨░╤А╤Л╨╡ ╨║╨░╨┤╤А╤Л ╨┐╤А╨╡╨┤╤Л╨┤╤Г╤Й╨╡╨│╨╛ ╨╖╨░╨╝╨╡╤А╨░ ╨▓ ╨╜╨╛╨▓╤Л╨╣ ╤А╨╛╨╗╨╕╨║.
         val prep = current.prepSeconds
         _uiState.value = current.copy(
             isLoading = true,
@@ -242,19 +246,19 @@ class BikeFitViewModel(
         )
 
         viewModelScope.launch {
-            // Фаза подготовки: пользователь садится на велосипед, кадры в детектор не идут.
-            if (prep > 0) voice?.speakPreparation() // «Приготовьтесь, займите посадку»
+            // ╨д╨░╨╖╨░ ╨┐╨╛╨┤╨│╨╛╤В╨╛╨▓╨║╨╕: ╨┐╨╛╨╗╤М╨╖╨╛╨▓╨░╤В╨╡╨╗╤М ╤Б╨░╨┤╨╕╤В╤Б╤П ╨╜╨░ ╨▓╨╡╨╗╨╛╤Б╨╕╨┐╨╡╨┤, ╨║╨░╨┤╤А╤Л ╨▓ ╨┤╨╡╤В╨╡╨║╤В╨╛╤А ╨╜╨╡ ╨╕╨┤╤Г╤В.
+            if (prep > 0) voice?.speakPreparation() // ┬л╨Я╤А╨╕╨│╨╛╤В╨╛╨▓╤М╤В╨╡╤Б╤М, ╨╖╨░╨╣╨╝╨╕╤В╨╡ ╨┐╨╛╤Б╨░╨┤╨║╤Г┬╗
             var left = prep
             while (left > 0 && !analysisCancelled) {
                 delay(1000)
                 if (analysisCancelled) return@launch
                 left--
                 _uiState.value = _uiState.value.copy(prepSecondsLeft = left)
-                // За 3 секунды до старта — «Три, два, один, запись пошла».
+                // ╨Ч╨░ 3 ╤Б╨╡╨║╤Г╨╜╨┤╤Л ╨┤╨╛ ╤Б╤В╨░╤А╤В╨░ тАФ ┬л╨в╤А╨╕, ╨┤╨▓╨░, ╨╛╨┤╨╕╨╜, ╨╖╨░╨┐╨╕╤Б╤М ╨┐╨╛╤И╨╗╨░┬╗.
                 if (prep > 3 && left == 3) voice?.speakCountdown()
             }
             if (analysisCancelled) return@launch
-            if (prep <= 3) voice?.speakCountdown() // короткая подготовка — сказать перед стартом
+            if (prep <= 3) voice?.speakCountdown() // ╨║╨╛╤А╨╛╤В╨║╨░╤П ╨┐╨╛╨┤╨│╨╛╤В╨╛╨▓╨║╨░ тАФ ╤Б╨║╨░╨╖╨░╤В╤М ╨┐╨╡╤А╨╡╨┤ ╤Б╤В╨░╤А╤В╨╛╨╝
 
             _uiState.value = _uiState.value.copy(
                 isCountingDown = false,
@@ -262,7 +266,7 @@ class BikeFitViewModel(
                 secondsLeft = 10
             )
 
-            // Чистый 10-секундный замер.
+            // ╨з╨╕╤Б╤В╤Л╨╣ 10-╤Б╨╡╨║╤Г╨╜╨┤╨╜╤Л╨╣ ╨╖╨░╨╝╨╡╤А.
             var count = 10
             while (count > 0 && _uiState.value.isRecording && !analysisCancelled) {
                 delay(1000)
@@ -274,14 +278,14 @@ class BikeFitViewModel(
 
             _uiState.value = _uiState.value.copy(isRecording = false)
 
-            // В конце чистого замера — «Готово, замер завершён».
+            // ╨Т ╨║╨╛╨╜╤Ж╨╡ ╤З╨╕╤Б╤В╨╛╨│╨╛ ╨╖╨░╨╝╨╡╤А╨░ тАФ ┬л╨У╨╛╤В╨╛╨▓╨╛, ╨╖╨░╨╝╨╡╤А ╨╖╨░╨▓╨╡╤А╤И╤С╨╜┬╗.
             voice?.speakFinished()
 
-            // Менее половины валидных кадров — человек не был в кадре всё время замера.
+            // ╨Ь╨╡╨╜╨╡╨╡ ╨┐╨╛╨╗╨╛╨▓╨╕╨╜╤Л ╨▓╨░╨╗╨╕╨┤╨╜╤Л╤Е ╨║╨░╨┤╤А╨╛╨▓ тАФ ╤З╨╡╨╗╨╛╨▓╨╡╨║ ╨╜╨╡ ╨▒╤Л╨╗ ╨▓ ╨║╨░╨┤╤А╨╡ ╨▓╤Б╤С ╨▓╤А╨╡╨╝╤П ╨╖╨░╨╝╨╡╤А╨░.
             if (totalFramesInMeasurement == 0 ||
                 validFramesInMeasurement.toFloat() / totalFramesInMeasurement < 0.5f
             ) {
-                setErrorMessage("Человек потерян из кадра. Встаньте в полный рост на расстоянии 2–2.5 м")
+                setErrorMessage("╨з╨╡╨╗╨╛╨▓╨╡╨║ ╨┐╨╛╤В╨╡╤А╤П╨╜ ╨╕╨╖ ╨║╨░╨┤╤А╨░. ╨Т╤Б╤В╨░╨╜╤М╤В╨╡ ╨▓ ╨┐╨╛╨╗╨╜╤Л╨╣ ╤А╨╛╤Б╤В ╨╜╨░ ╤А╨░╤Б╤Б╤В╨╛╤П╨╜╨╕╨╕ 2тАУ2.5 ╨╝")
                 return@launch
             }
 
@@ -297,10 +301,10 @@ class BikeFitViewModel(
         return true
     }
 
-    /** Анализ видео из галереи: нет контроля уровня, прогресс приходит в UI. */
+    /** ╨Р╨╜╨░╨╗╨╕╨╖ ╨▓╨╕╨┤╨╡╨╛ ╨╕╨╖ ╨│╨░╨╗╨╡╤А╨╡╨╕: ╨╜╨╡╤В ╨║╨╛╨╜╤В╤А╨╛╨╗╤П ╤Г╤А╨╛╨▓╨╜╤П, ╨┐╤А╨╛╨│╤А╨╡╤Б╤Б ╨┐╤А╨╕╤Е╨╛╨┤╨╕╤В ╨▓ UI. */
     fun importVideo(uri: Uri) {
         val processor = videoProcessor ?: run {
-            setErrorMessage("Обработка видео недоступна")
+            setErrorMessage("╨Ю╨▒╤А╨░╨▒╨╛╤В╨║╨░ ╨▓╨╕╨┤╨╡╨╛ ╨╜╨╡╨┤╨╛╤Б╤В╤Г╨┐╨╜╨░")
             return
         }
         if (_uiState.value.isRecording || _uiState.value.importProgress != null) return
@@ -324,12 +328,12 @@ class BikeFitViewModel(
                     _uiState.value = _uiState.value.copy(importProgress = progress)
                 }
                 cycleDetector.clear()
-                // Локальный анализ уже завершён; один повреждённый кадр не должен ломать список.
+                // ╨Ы╨╛╨║╨░╨╗╤М╨╜╤Л╨╣ ╨░╨╜╨░╨╗╨╕╨╖ ╤Г╨╢╨╡ ╨╖╨░╨▓╨╡╤А╤И╤С╨╜; ╨╛╨┤╨╕╨╜ ╨┐╨╛╨▓╤А╨╡╨╢╨┤╤С╨╜╨╜╤Л╨╣ ╨║╨░╨┤╤А ╨╜╨╡ ╨┤╨╛╨╗╨╢╨╡╨╜ ╨╗╨╛╨╝╨░╤В╤М ╤Б╨┐╨╕╤Б╨╛╨║.
                 result.frames.forEach { frame ->
                     try {
                         feedFrame(frame)
                     } catch (e: Exception) {
-                        Log.w("BikeFitViewModel", "Пропущен повреждённый кадр видео", e)
+                        Log.w("BikeFitViewModel", "╨Я╤А╨╛╨┐╤Г╤Й╨╡╨╜ ╨┐╨╛╨▓╤А╨╡╨╢╨┤╤С╨╜╨╜╤Л╨╣ ╨║╨░╨┤╤А ╨▓╨╕╨┤╨╡╨╛", e)
                     }
                 }
 
@@ -338,15 +342,15 @@ class BikeFitViewModel(
                     captureAngle(angle)
                 } else {
                     setErrorMessage(
-                        result.failureReason ?: "Не удалось извлечь позы из видео"
+                        result.failureReason ?: "╨Э╨╡ ╤Г╨┤╨░╨╗╨╛╤Б╤М ╨╕╨╖╨▓╨╗╨╡╤З╤М ╨┐╨╛╨╖╤Л ╨╕╨╖ ╨▓╨╕╨┤╨╡╨╛"
                     )
                 }
             } catch (e: CancellationException) {
-                // Отмена при выходе/повороте/новом импорте не является ошибкой приложения.
+                // ╨Ю╤В╨╝╨╡╨╜╨░ ╨┐╤А╨╕ ╨▓╤Л╤Е╨╛╨┤╨╡/╨┐╨╛╨▓╨╛╤А╨╛╤В╨╡/╨╜╨╛╨▓╨╛╨╝ ╨╕╨╝╨┐╨╛╤А╤В╨╡ ╨╜╨╡ ╤П╨▓╨╗╤П╨╡╤В╤Б╤П ╨╛╤И╨╕╨▒╨║╨╛╨╣ ╨┐╤А╨╕╨╗╨╛╨╢╨╡╨╜╨╕╤П.
                 throw e
             } catch (e: Exception) {
-                Log.e("BikeFitViewModel", "Ошибка обработки видео", e)
-                setErrorMessage("Ошибка обработки видео: ${e.message}")
+                Log.e("BikeFitViewModel", "╨Ю╤И╨╕╨▒╨║╨░ ╨╛╨▒╤А╨░╨▒╨╛╤В╨║╨╕ ╨▓╨╕╨┤╨╡╨╛", e)
+                setErrorMessage("╨Ю╤И╨╕╨▒╨║╨░ ╨╛╨▒╤А╨░╨▒╨╛╤В╨║╨╕ ╨▓╨╕╨┤╨╡╨╛: ${e.message}")
             } finally {
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
@@ -371,7 +375,7 @@ class BikeFitViewModel(
 
     fun generateFinalReport() {
         if (_uiState.value.capturedAngles.isEmpty()) {
-            setErrorMessage("Снимите хотя бы один ракурс перед расчётом")
+            setErrorMessage("╨б╨╜╨╕╨╝╨╕╤В╨╡ ╤Е╨╛╤В╤П ╨▒╤Л ╨╛╨┤╨╕╨╜ ╤А╨░╨║╤Г╤А╤Б ╨┐╨╡╤А╨╡╨┤ ╤А╨░╤Б╤З╤С╤В╨╛╨╝")
             return
         }
         val recommendations = BikeFitAdvisor.evaluate(
@@ -388,7 +392,7 @@ class BikeFitViewModel(
             isRecording = false
         )
 
-        // Автоматически сохраняем успешный замер в историю и не теряем ошибку записи.
+        // ╨Р╨▓╤В╨╛╨╝╨░╤В╨╕╤З╨╡╤Б╨║╨╕ ╤Б╨╛╤Е╤А╨░╨╜╤П╨╡╨╝ ╤Г╤Б╨┐╨╡╤И╨╜╤Л╨╣ ╨╖╨░╨╝╨╡╤А ╨▓ ╨╕╤Б╤В╨╛╤А╨╕╤О ╨╕ ╨╜╨╡ ╤В╨╡╤А╤П╨╡╨╝ ╨╛╤И╨╕╨▒╨║╤Г ╨╖╨░╨┐╨╕╤Б╨╕.
         viewModelScope.launch(Dispatchers.IO) {
             val dao = fitSessionDao
             if (dao == null) {
@@ -400,10 +404,10 @@ class BikeFitViewModel(
                     FitSessionEntity(
                         timestampMs = timestampMs,
                         bikeType = currentProfile.bikeType.name,
-                        kneeDeg = recommendations.angleOf("Высота седла"),
-                        hipDeg = recommendations.angleOf("Угол бедра"),
-                        shoulderDeg = recommendations.angleOf("Длина посадки"),
-                        torsoDeg = recommendations.angleOf("Наклон корпуса"),
+                        kneeDeg = recommendations.angleOf("╨Т╤Л╤Б╨╛╤В╨░ ╤Б╨╡╨┤╨╗╨░"),
+                        hipDeg = recommendations.angleOf("╨г╨│╨╛╨╗ ╨▒╨╡╨┤╤А╨░"),
+                        shoulderDeg = recommendations.angleOf("╨Ф╨╗╨╕╨╜╨░ ╨┐╨╛╤Б╨░╨┤╨║╨╕"),
+                        torsoDeg = recommendations.angleOf("╨Э╨░╨║╨╗╨╛╨╜ ╨║╨╛╤А╨┐╤Г╤Б╨░"),
                         recommendationsJson = recommendations.recommendationsToJson(),
                         profileJson = currentProfile.profileToJson()
                     )
@@ -411,7 +415,7 @@ class BikeFitViewModel(
                 Log.i("BikeFitViewModel", "History session saved, id=$insertedId")
             } catch (e: Exception) {
                 Log.e("BikeFitViewModel", "Failed to save history session", e)
-                setErrorMessage("Отчёт готов, но не удалось сохранить его в историю: ${e.message}")
+                setErrorMessage("╨Ю╤В╤З╤С╤В ╨│╨╛╤В╨╛╨▓, ╨╜╨╛ ╨╜╨╡ ╤Г╨┤╨░╨╗╨╛╤Б╤М ╤Б╨╛╤Е╤А╨░╨╜╨╕╤В╤М ╨╡╨│╨╛ ╨▓ ╨╕╤Б╤В╨╛╤А╨╕╤О: ${e.message}")
             }
         }
     }
@@ -424,7 +428,7 @@ class BikeFitViewModel(
         viewModelScope.launch { fitSessionDao?.deleteAll() }
     }
 
-    /** Восстанавливает сохранённый замер и открывает экран отчёта (AppScreen.REPORT). */
+    /** ╨Т╨╛╤Б╤Б╤В╨░╨╜╨░╨▓╨╗╨╕╨▓╨░╨╡╤В ╤Б╨╛╤Е╤А╨░╨╜╤С╨╜╨╜╤Л╨╣ ╨╖╨░╨╝╨╡╤А ╨╕ ╨╛╤В╨║╤А╤Л╨▓╨░╨╡╤В ╤Н╨║╤А╨░╨╜ ╨╛╤В╤З╤С╤В╨░ (AppScreen.REPORT). */
     fun openSession(saved: FitSessionEntity) {
         currentProfile = runCatching { saved.profileJson.toRiderBikeProfile() }
             .getOrElse { buildDefaultProfile() }
@@ -437,7 +441,7 @@ class BikeFitViewModel(
         )
     }
 
-    /** EMA-сглаживание скелета: prev * 0.5 + curr * 0.5 при небольшом смещении кадра. */
+    /** EMA-╤Б╨│╨╗╨░╨╢╨╕╨▓╨░╨╜╨╕╨╡ ╤Б╨║╨╡╨╗╨╡╤В╨░: prev * 0.5 + curr * 0.5 ╨┐╤А╨╕ ╨╜╨╡╨▒╨╛╨╗╤М╤И╨╛╨╝ ╤Б╨╝╨╡╤Й╨╡╨╜╨╕╨╕ ╨║╨░╨┤╤А╨░. */
     private fun smoothFramePose(prev: FramePose?, current: FramePose): FramePose {
         if (prev == null) return current
         val shift = kotlin.math.hypot(
@@ -462,12 +466,21 @@ class BikeFitViewModel(
     private fun List<FitRecommendation>.angleOf(prefix: String): Int =
         firstOrNull { it.title.startsWith(prefix) }?.measuredDeg ?: 0
 
-    fun processPoseForCycleDetection(pose: AnglePose?) {
+    fun processPoseForCycleDetection(pose: AnglePose?, trackedSidePose: TrackedSidePose? = null) {
         if (!_uiState.value.isRecording || pose == null) return
         try {
-            feedFrame(pose)
+            when (pose) {
+                is AnglePose.Side -> {
+                    val tracked = trackedSidePose ?: return
+                    // Only LOCKED frames are used for BDC/TDC peaks.
+                    if (tracked.state == TrackerState.LOCKED && !tracked.isGraceFrame && tracked.frame != null) {
+                        cycleDetector.addFrame(tracked.frame)
+                    }
+                }
+                is AnglePose.FrontRear -> cycleDetector.addFrontRearFrame(pose.frame)
+            }
+            _uiState.value = _uiState.value.copy(liveAngleStats = cycleDetector.getLiveAngleStats())
         } catch (e: Exception) {
-            // Один некорректный кадр не должен завершать приложение.
             Log.w("BikeFitViewModel", "Pose frame skipped", e)
         }
     }
@@ -479,13 +492,13 @@ class BikeFitViewModel(
         }
     }
 
-    /** Сохраняет метрики текущего ракурса в сессию. */
+    /** ╨б╨╛╤Е╤А╨░╨╜╤П╨╡╤В ╨╝╨╡╤В╤А╨╕╨║╨╕ ╤В╨╡╨║╤Г╤Й╨╡╨│╨╛ ╤А╨░╨║╤Г╤А╤Б╨░ ╨▓ ╤Б╨╡╤Б╤Б╨╕╤О. */
     private fun finalizeMetrics(angle: CameraAngle): Boolean {
         when (angle) {
             CameraAngle.RIGHT_SIDE, CameraAngle.LEFT_SIDE -> {
                 val metrics = cycleDetector.analyze() ?: run {
                     val reason = cycleDetector.failureReason
-                        ?: "Недостаточно данных для бокового ракурса"
+                        ?: "╨Э╨╡╨┤╨╛╤Б╤В╨░╤В╨╛╤З╨╜╨╛ ╨┤╨░╨╜╨╜╤Л╤Е ╨┤╨╗╤П ╨▒╨╛╨║╨╛╨▓╨╛╨│╨╛ ╤А╨░╨║╤Г╤А╤Б╨░"
                     _uiState.value = _uiState.value.copy(errorMessage = reason)
                     return false
                 }
@@ -498,7 +511,7 @@ class BikeFitViewModel(
             CameraAngle.FRONT, CameraAngle.REAR -> {
                 val metrics = cycleDetector.analyzeFrontRear() ?: run {
                     _uiState.value = _uiState.value.copy(
-                        errorMessage = "Недостаточно данных для фронтального ракурса"
+                        errorMessage = "╨Э╨╡╨┤╨╛╤Б╤В╨░╤В╨╛╤З╨╜╨╛ ╨┤╨░╨╜╨╜╤Л╤Е ╨┤╨╗╤П ╤Д╤А╨╛╨╜╤В╨░╨╗╤М╨╜╨╛╨│╨╛ ╤А╨░╨║╤Г╤А╤Б╨░"
                     )
                     return false
                 }
@@ -547,3 +560,4 @@ class BikeFitViewModel(
         spacersHeightMm = 20
     )
 }
+

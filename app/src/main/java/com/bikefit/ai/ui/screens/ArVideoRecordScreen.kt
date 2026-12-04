@@ -1,4 +1,4 @@
-package com.bikefit.ai.ui.screens
+﻿package com.bikefit.ai.ui.screens
 
 import android.Manifest
 import android.content.Intent
@@ -127,6 +127,7 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
     }
 
     val isLevelOk = kotlin.math.abs(tiltDegrees) <= 2f
+    var showAngles by remember { mutableStateOf(true) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
         Box(Modifier.fillMaxSize()) {
@@ -135,45 +136,54 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Индикатор горизонта ±2°.
-            Surface(
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp),
-                color = if (isLevelOk) Color(0xCC1B5E20) else Color(0xCCB71C1C),
-                shape = MaterialTheme.shapes.medium
+            // Top bar: level indicator and REC timer never overlap.
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top
             ) {
-                Text(
-                    text = if (isLevelOk) {
-                        "Уровень OK ±2° (${"%.1f".format(tiltDegrees)}°)"
-                    } else {
-                        "Выровняйте телефон: ${"%.1f".format(tiltDegrees)}° (цель ±2°)"
-                    },
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                )
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    color = if (isLevelOk) Color(0xCC1B5E20) else Color(0xCCB71C1C),
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Text(
+                        text = if (isLevelOk) {
+                            "Уровень OK ±2° (${"%.1f".format(tiltDegrees)}°)"
+                        } else {
+                            "Выровняйте телефон: ${"%.1f".format(tiltDegrees)}° (нужно ±2°)"
+                        },
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
+
+                if (isRecording) {
+                    Surface(
+                        color = Color(0xAAFF0000),
+                        shape = MaterialTheme.shapes.small
+                    ) {
+                        Text(
+                            text = "REC %02d:%02d".format(elapsedSeconds / 60, elapsedSeconds % 60),
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
             }
 
             if (countdown > 0) {
                 Surface(modifier = Modifier.align(Alignment.Center), color = Color(0x99000000), shape = MaterialTheme.shapes.medium) {
                     Text(
-                        text = "Запись начнётся: $countdown",
+                        text = "Старт через: $countdown",
                         color = Color.White,
                         style = MaterialTheme.typography.displaySmall,
                         modifier = Modifier.padding(24.dp)
-                    )
-                }
-            }
-
-            if (isRecording) {
-                Surface(
-                    modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp),
-                    color = Color(0xAAFF0000),
-                    shape = MaterialTheme.shapes.small
-                ) {
-                    Text(
-                        text = "REC %02d:%02d".format(elapsedSeconds / 60, elapsedSeconds % 60),
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
             }
@@ -185,70 +195,80 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
                     .navigationBarsPadding(),
                 color = Color(0xCC121619)
             ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("Задержка старта", color = Color.White, style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0, 5, 10, 15).forEach { seconds ->
-                        FilterChip(
-                            selected = prepSeconds == seconds,
-                            onClick = { prepSeconds = seconds },
-                            enabled = !isRecording && countdown == 0,
-                            label = { Text("$seconds с") }
-                        )
-                    }
-                }
-
-                if (!permissionsGranted) {
-                    Button(onClick = { permissionLauncher.launch(requiredPermissions) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Разрешить камеру и запись")
-                    }
-                }
-
-                Button(
-                    modifier = Modifier.fillMaxWidth().height(56.dp),
-                    enabled = permissionsGranted && isLevelOk,
-                    onClick = {
-                        if (isRecording) {
-                            recorder.stopRecording()
-                            isRecording = false
-                        } else if (countdown == 0) {
-                            errorMessage = null
-                            countdownJob = scope.launch {
-                                voice.speakPreparation()
-                                if (prepSeconds > 0) {
-                                    for (left in prepSeconds downTo 1) {
-                                        countdown = left
-                                        delay(1000)
-                                        if (left == 3 || (prepSeconds <= 3 && left == 1)) {
-                                            voice.speakCountdown()
-                                        }
-                                    }
-                                    countdown = 0
-                                }
-                                recorder.startRecording()
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Delay selector is hidden during countdown/recording.
+                    if (!isRecording && countdown == 0) {
+                        Text("Задержка старта", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(0, 5, 10, 15).forEach { seconds ->
+                                FilterChip(
+                                    selected = prepSeconds == seconds,
+                                    onClick = { prepSeconds = seconds },
+                                    label = { Text("$seconds с") }
+                                )
                             }
                         }
                     }
-                ) {
-                    Text(if (isRecording) "Остановить запись" else "Записать видео", fontWeight = FontWeight.Bold)
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = showAngles,
+                            onClick = { showAngles = !showAngles },
+                            label = { Text("Углы") }
+                        )
+                    }
+
+                    if (!permissionsGranted) {
+                        Button(onClick = { permissionLauncher.launch(requiredPermissions) }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Дать доступ к камере")
+                        }
+                    }
+
+                    Button(
+                        modifier = Modifier.fillMaxWidth().height(56.dp),
+                        enabled = permissionsGranted && isLevelOk && countdown == 0,
+                        onClick = {
+                            if (isRecording) {
+                                recorder.stopRecording()
+                                isRecording = false
+                            } else {
+                                errorMessage = null
+                                countdownJob = scope.launch {
+                                    voice.speakPreparation()
+                                    if (prepSeconds > 0) {
+                                        for (left in prepSeconds downTo 1) {
+                                            countdown = left
+                                            delay(1000)
+                                            if (left == 3 || (prepSeconds <= 3 && left == 1)) {
+                                                voice.speakCountdown()
+                                            }
+                                        }
+                                        countdown = 0
+                                    }
+                                    recorder.startRecording()
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (isRecording) "Остановить запись" else "Начать запись", fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            countdownJob?.cancel()
+                            countdown = 0
+                            if (isRecording) recorder.stopRecording()
+                            onBack()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Назад") }
+
+                    errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
-
-                OutlinedButton(
-                    onClick = {
-                        countdownJob?.cancel()
-                        countdown = 0
-                        if (isRecording) recorder.stopRecording()
-                        onBack()
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Назад") }
-
-                errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
-        }
         }
     }
 

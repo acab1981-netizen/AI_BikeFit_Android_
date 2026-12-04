@@ -1,4 +1,4 @@
-package com.bikefit.ai.domain.analysis
+﻿package com.bikefit.ai.domain.analysis
 
 import android.graphics.PointF
 import com.bikefit.ai.domain.math.AngleCalculator
@@ -19,12 +19,11 @@ data class CycleMetrics(
     val avgShoulder: Float,
     val avgElbow: Float,
     val avgTorso: Float,
-    val pelvicRockingRatio: Float, // амплитуда Y таза / длина торса
+    val pelvicRockingRatio: Float,
     val bestBdcFrame: FramePose?,
     val bestTdcFrame: FramePose?
 )
 
-/** Кадр вида спереди/сзади с обеими сторонами тела. */
 data class FrontRearPose(
     val timestampMs: Long,
     val leftShoulder: PointF?,
@@ -39,10 +38,6 @@ data class FrontRearPose(
     val rightHeel: PointF?
 )
 
-/**
- * Метрики фронтального/заднего ракурса.
- * Значение отклонения со знаком: >0 — завал колена внутрь (вальгус), <0 — наружу (варус).
- */
 data class FrontRearMetrics(
     val leftKneeLateralDeviationRatio: Float,
     val rightKneeLateralDeviationRatio: Float,
@@ -50,21 +45,62 @@ data class FrontRearMetrics(
     val pelvisWidthPx: Float
 )
 
+data class JointAngleStats(
+    val currentDeg: Float = 0f,
+    val maxDeg: Float = 0f,
+    val minDeg: Float = 0f
+)
+
+data class LiveAngleStats(
+    val knee: JointAngleStats = JointAngleStats(),
+    val hip: JointAngleStats = JointAngleStats(),
+    val elbow: JointAngleStats = JointAngleStats(),
+    val shoulder: JointAngleStats = JointAngleStats()
+)
+
 class CycleDetector {
     private val frames = mutableListOf<FramePose>()
     private val frontRearFrames = mutableListOf<FrontRearPose>()
+    private val angleSamples = mutableListOf<AngleSample>()
     private val lock = Any()
 
-    /** Причина последнего отказа analyze() (например, педали не крутились). */
+    /** Reason when analyze() returns null. */
     var failureReason: String? = null
         private set
 
+    /** Add a validated side frame (LOCKED frames only for peak detection). */
     fun addFrame(pose: FramePose) {
         synchronized(lock) {
             frames.add(pose)
             if (frames.size > MAX_FRAMES) frames.removeAt(0)
+
+            val sample = AngleSample(
+                timestampMs = pose.timestampMs,
+                knee = AngleCalculator.calculateAngle(pose.hip, pose.knee, pose.ankle),
+                hip = AngleCalculator.calculateAngle(pose.shoulder, pose.hip, pose.knee),
+                elbow = AngleCalculator.calculateAngle(pose.shoulder, pose.elbow, pose.wrist),
+                shoulder = AngleCalculator.calculateAngle(pose.hip, pose.shoulder, pose.elbow)
+            )
+            angleSamples.add(sample)
+            if (angleSamples.size > MAX_FRAMES) angleSamples.removeAt(0)
         }
     }
+
+    /** Process a validated LOCKED frame for peak detection. */
+    fun processLockedFrame(frame: FramePose, timestampMs: Long = frame.timestampMs) {
+        addFrame(frame.copy(timestampMs = timestampMs))
+    }
+
+    /** Process a video frame for live angle stats. */
+    fun processVideoFrame(frame: FramePose, timestampMs: Long = frame.timestampMs) {
+        addFrame(frame.copy(timestampMs = timestampMs))
+    }
+
+    /** Process a validated LOCKED tracked pose. */
+    fun processLockedFrame(trackedPose: TrackedSidePose) {
+        if (trackedPose.isLocked && !trackedPose.isGraceFrame) addFrame(trackedPose.frame)
+    }
+
 
     fun addFrontRearFrame(pose: FrontRearPose) {
         synchronized(lock) {
@@ -76,15 +112,30 @@ class CycleDetector {
     fun clear() = synchronized(lock) {
         frames.clear()
         frontRearFrames.clear()
+        angleSamples.clear()
+        failureReason = null
+    }
+
+    /** Sliding min/max/current over the last window (default 4 seconds). */
+    fun getLiveAngleStats(windowMs: Long = LIVE_STATS_WINDOW_MS): LiveAngleStats? = synchronized(lock) {
+        if (angleSamples.isEmpty()) return null
+        val lastTs = angleSamples.last().timestampMs
+        val window = angleSamples.filter { lastTs - it.timestampMs <= windowMs }
+        if (window.isEmpty()) return null
+        val current = window.last()
+        return LiveAngleStats(
+            knee = JointAngleStats(current.knee, window.maxOf { it.knee }, window.minOf { it.knee }),
+            hip = JointAngleStats(current.hip, window.maxOf { it.hip }, window.minOf { it.hip }),
+            elbow = JointAngleStats(current.elbow, window.maxOf { it.elbow }, window.minOf { it.elbow }),
+            shoulder = JointAngleStats(current.shoulder, window.maxOf { it.shoulder }, window.minOf { it.shoulder })
+        )
     }
 
     fun analyze(): CycleMetrics? {
         failureReason = null
-        // Снимаем снимок: список может пополняться из потока камеры.
         val snapshot = synchronized(lock) { frames.toList() }
         if (snapshot.size < MIN_FRAMES) return null
 
-        // Фильтр статичных предметов: стул/велосипед без кручения педалей дают почти нулевой размах стопы.
         val ankleYRange = snapshot.map { it.ankle.y }.percentile(0.9f) -
             snapshot.map { it.ankle.y }.percentile(0.1f)
         val ankleXRange = snapshot.map { it.ankle.x }.percentile(0.9f) -
@@ -97,7 +148,6 @@ class CycleDetector {
             return null
         }
 
-        // Основные extrema ищем по сглаживаемым углам, а не по сырым пикселям.
         val kneeAngles = snapshot.map {
             AngleCalculator.calculateAngle(it.hip, it.knee, it.ankle)
         }
@@ -111,7 +161,6 @@ class CycleDetector {
         val tdcIndices = mutableListOf<Int>()
 
         for (i in 2 until smoothedKneeAngles.size - 2) {
-            // BDC: локальный МАКСИМУМ сглаженного угла колена.
             val knee = smoothedKneeAngles[i]
             if (knee > smoothedKneeAngles[i - 1] && knee > smoothedKneeAngles[i - 2] &&
                 knee >= smoothedKneeAngles[i + 1] && knee >= smoothedKneeAngles[i + 2]
@@ -121,7 +170,6 @@ class CycleDetector {
                 ) bdcIndices.add(i)
             }
 
-            // TDC: локальный МИНИМУМ сглаженного угла бедра (shoulder-hip-knee).
             val hip = smoothedHipAngles[i]
             if (hip < smoothedHipAngles[i - 1] && hip < smoothedHipAngles[i - 2] &&
                 hip <= smoothedHipAngles[i + 1] && hip <= smoothedHipAngles[i + 2]
@@ -136,7 +184,6 @@ class CycleDetector {
         val bdcAngles = bdcIndices.map { smoothedKneeAngles[it] }
         val tdcAngles = tdcIndices.map { smoothedHipAngles[it] }
 
-        // Перцентили вместо max/min: один выброс ML Kit не должен ломать раскачку таза.
         val sortedHipY = snapshot.map { it.hip.y }.sorted()
         val p90 = sortedHipY[(sortedHipY.size * 0.9).toInt().coerceAtMost(sortedHipY.lastIndex)]
         val p10 = sortedHipY[(sortedHipY.size * 0.1).toInt()]
@@ -167,7 +214,6 @@ class CycleDetector {
         if (widths.isEmpty()) return null
         val pelvisWidth = widths[widths.size / 2]
 
-        // Положительное значение — колено уходит внутрь (вальгус), отрицательное — наружу.
         fun deviation(hip: PointF, knee: PointF?, ankle: PointF, isLeft: Boolean): Float? {
             if (knee == null) return null
             val expectedX = (hip.x + ankle.x) / 2f
@@ -197,9 +243,16 @@ class CycleDetector {
         )
     }
 
+    private data class AngleSample(
+        val timestampMs: Long,
+        val knee: Float,
+        val hip: Float,
+        val elbow: Float,
+        val shoulder: Float
+    )
+
     private fun List<Float>.averageOrZero(): Float = if (isEmpty()) 0f else average().toFloat()
 
-    /** Устойчивый к единичным выбросам перцентиль. */
     private fun List<Float>.percentile(fraction: Float): Float {
         val sorted = sorted()
         val index = (sorted.size * fraction).toInt().coerceIn(0, sorted.lastIndex)
@@ -216,9 +269,9 @@ class CycleDetector {
         const val MIN_FRAMES = 15
         const val MIN_PEAK_INTERVAL_MS = 350L
         const val MAX_FRAMES = 600
-        /** Размах стопы должен быть не менее 8% от роста человека в кадре. */
         const val MIN_PEDAL_MOTION_RATIO = 0.08f
+        const val LIVE_STATS_WINDOW_MS = 4000L
         const val NO_PEDAL_MOTION_MESSAGE =
-            "Движение педалей не обнаружено — крутите педали во время замера"
+            "Движение педалей не обнаружено — крутите педали не менее 4 секунд"
     }
 }
