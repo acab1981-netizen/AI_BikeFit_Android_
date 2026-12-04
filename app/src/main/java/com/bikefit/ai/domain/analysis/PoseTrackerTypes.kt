@@ -14,7 +14,8 @@ data class PoseConfidence(
     val wrist: Float,
     val hip: Float,
     val knee: Float,
-    val ankle: Float
+    val ankle: Float,
+    val head: Float = 0f
 )
 
 const val ACQUISITION_CONFIDENCE = 0.65f

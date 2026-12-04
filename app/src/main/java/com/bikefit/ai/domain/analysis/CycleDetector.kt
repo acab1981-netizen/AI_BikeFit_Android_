@@ -10,7 +10,8 @@ data class FramePose(
     val wrist: PointF,
     val hip: PointF,
     val knee: PointF,
-    val ankle: PointF
+    val ankle: PointF,
+    val head: PointF? = null
 )
 
 data class CycleMetrics(

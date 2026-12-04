@@ -1,16 +1,19 @@
 package com.bikefit.ai.domain.analysis
 
 import android.graphics.PointF
+import com.bikefit.ai.domain.math.AngleCalculator
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 class PoseTrackerEngine {
     companion object {
         const val ACQUISITION_CONFIDENCE = 0.65f
         const val LOCKED_CONFIDENCE = 0.45f
         private const val GRACE_PERIOD_MS = 400L
-        private const val MAX_CYCLE_SHIFT_FOR_INIT = 4.0f
+        private const val MIN_ACQUISITION_FRAMES = 5
+        private const val MIN_ACQUISITION_MOTION_TORSO_RATIO = 0.08f
     }
 
     private var state: TrackerState = TrackerState.ACQUISITION
@@ -47,8 +50,13 @@ class PoseTrackerEngine {
             TrackerState.LOST -> isValidForAcquisition(frame, confidence, imageHeight)
         }
 
-        history.add(frame)
-        if (history.size > 3) history.removeAt(0)
+        if (valid) {
+            history.add(frame)
+            if (history.size > MIN_ACQUISITION_FRAMES) history.removeAt(0)
+        } else if (state != TrackerState.LOCKED) {
+            // Keep history small but don't accumulate invalid frames.
+            if (history.size > MIN_ACQUISITION_FRAMES) history.removeAt(0)
+        }
 
         if (!valid) {
             return when (state) {
@@ -68,9 +76,11 @@ class PoseTrackerEngine {
         isGraceFrame = false
 
         if (state == TrackerState.ACQUISITION) {
-            // Require 3 valid frames + movement to lock
+            // Require N valid frames + movement relative to torso length.
             val shift = calculateMaxShift()
-            if (history.size >= 3 && shift >= MAX_CYCLE_SHIFT_FOR_INIT) {
+            val torso = dist(frame.shoulder, frame.hip)
+            val minShift = torso * MIN_ACQUISITION_MOTION_TORSO_RATIO
+            if (history.size >= MIN_ACQUISITION_FRAMES && shift >= minShift) {
                 state = TrackerState.LOCKED
             }
         } else if (state == TrackerState.LOST) {
@@ -94,48 +104,77 @@ class PoseTrackerEngine {
     }
 
     private fun isValidForAcquisition(frame: FramePose, confidence: PoseConfidence, imageHeight: Int): Boolean {
-        val shoulder = frame.shoulder ?: return false
-        val hip = frame.hip ?: return false
-        val knee = frame.knee ?: return false
-        val ankle = frame.ankle ?: return false
-
-        // Confidence thresholds: all six required joints must be reliable for ACQUISITION.
         if (confidence.shoulder < ACQUISITION_CONFIDENCE ||
             confidence.elbow < ACQUISITION_CONFIDENCE ||
             confidence.wrist < ACQUISITION_CONFIDENCE ||
             confidence.hip < ACQUISITION_CONFIDENCE ||
             confidence.knee < ACQUISITION_CONFIDENCE ||
-            confidence.ankle < ACQUISITION_CONFIDENCE) return false
+            confidence.ankle < ACQUISITION_CONFIDENCE
+        ) return false
 
-        // Anatomical Y order: shoulder < hip < knee < ankle (allow small tolerance)
+        return passesAnatomyAndSilhouette(frame, confidence, imageHeight, ACQUISITION_CONFIDENCE)
+    }
+
+    private fun isValidForLocked(frame: FramePose, confidence: PoseConfidence, imageHeight: Int): Boolean {
+        if (confidence.knee < LOCKED_CONFIDENCE || confidence.ankle < LOCKED_CONFIDENCE) return false
+        if (confidence.shoulder < LOCKED_CONFIDENCE || confidence.hip < LOCKED_CONFIDENCE) return false
+
+        if (!passesAnatomyAndSilhouette(frame, confidence, imageHeight, LOCKED_CONFIDENCE)) return false
+
+        // Bone rigidity +/-30% vs previous
+        lastValidFrame?.let { prev ->
+            if (!checkBoneRigidity(prev, frame, 0.3f)) return false
+        }
+
+        return true
+    }
+
+    private fun passesAnatomyAndSilhouette(
+        frame: FramePose,
+        confidence: PoseConfidence,
+        imageHeight: Int,
+        headThreshold: Float
+    ): Boolean {
+        val shoulder = frame.shoulder
+        val hip = frame.hip
+        val knee = frame.knee
+        val ankle = frame.ankle
+
+        // Anatomical Y order: shoulder < hip < knee < ankle
         if (!(shoulder.y < hip.y && hip.y < knee.y && knee.y < ankle.y)) return false
+
+        val torso = dist(shoulder, hip)
+        val thigh = dist(hip, knee)
+        val shin = dist(knee, ankle)
+        if (torso <= 20f || thigh <= 20f || shin <= 20f) return false
+
+        // Segment proportions (reject hand/arm-like false skeletons).
+        val thighToTorso = thigh / torso
+        val shinToTorso = shin / torso
+        val shinToThigh = shin / thigh
+        if (thighToTorso !in 0.55f..1.45f) return false
+        if (shinToTorso !in 0.55f..1.45f) return false
+        if (shinToThigh !in 0.65f..1.35f) return false
+
+        // Cyclist joint angles.
+        val hipAngle = AngleCalculator.calculateAngle(shoulder, hip, knee)
+        val kneeAngle = AngleCalculator.calculateAngle(hip, knee, ankle)
+        if (hipAngle !in 40f..140f) return false
+        if (kneeAngle !in 55f..168f) return false
+
+        // Head check: when head is provided, require it above shoulder.
+        // (Legacy callers that don't provide head still pass proportion/angle gates above.)
+        val head = frame.head
+        if (head != null) {
+            val headOk = confidence.head >= headThreshold && head.y < shoulder.y - torso * 0.12f
+            if (!headOk) return false
+        }
 
         // Silhouette scale [0.35, 0.95]
         val height = if (imageHeight > 0) imageHeight.toFloat() else 1000f
         val silhouetteHeight = abs(ankle.y - shoulder.y)
         val ratio = silhouetteHeight / height
         if (ratio !in 0.35f..0.95f) return false
-
-        return true
-    }
-
-    private fun isValidForLocked(frame: FramePose, confidence: PoseConfidence, imageHeight: Int): Boolean {
-        val shoulder = frame.shoulder ?: return false
-        val hip = frame.hip ?: return false
-        val knee = frame.knee ?: return false
-        val ankle = frame.ankle ?: return false
-
-        // Relaxed confidence in LOCKED
-        if (confidence.knee < LOCKED_CONFIDENCE || confidence.ankle < LOCKED_CONFIDENCE) return false
-        if (confidence.shoulder < LOCKED_CONFIDENCE || confidence.hip < LOCKED_CONFIDENCE) return false
-
-        // Anatomical Y order mandatory
-        if (!(shoulder.y < hip.y && hip.y < knee.y && knee.y < ankle.y)) return false
-
-        // Bone rigidity +/-30% vs previous
-        lastValidFrame?.let { prev ->
-            if (!checkBoneRigidity(prev, frame, 0.3f)) return false
-        }
 
         return true
     }
@@ -160,7 +199,7 @@ class PoseTrackerEngine {
         if (a == null || b == null) return 0f
         val dx = a.x - b.x
         val dy = a.y - b.y
-        return kotlin.math.sqrt(dx * dx + dy * dy)
+        return sqrt(dx * dx + dy * dy)
     }
 
     private fun calculateMaxShift(): Float {
