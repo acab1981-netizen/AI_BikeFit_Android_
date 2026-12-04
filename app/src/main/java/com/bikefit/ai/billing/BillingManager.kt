@@ -18,6 +18,11 @@ class BillingManager {
         if (isTrialAvailable()) trialUsed = true
     }
 
+    /** Тестовый режим: полный доступ без ограничений (отключаем платный режим). */
+    fun enableFullAccessForTesting() {
+        premiumUnlocked = true
+    }
+
     /**
      * Активация ключа (промокод / лицензия).
      * Формат заглушки: BIKEFIT-XXXX-XXXX.

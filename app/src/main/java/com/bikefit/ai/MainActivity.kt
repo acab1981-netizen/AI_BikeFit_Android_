@@ -120,6 +120,7 @@ class MainActivity : ComponentActivity() {
 
         settings = SettingsDataStore(this)
         billing = BillingManager()
+        billing.enableFullAccessForTesting() // тестовый режим: полный доступ без платного замера
 
         viewModel = ViewModelProvider(this, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
