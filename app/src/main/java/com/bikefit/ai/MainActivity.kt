@@ -3,11 +3,13 @@ package com.bikefit.ai
 import android.Manifest
 import android.content.pm.PackageManager
 import android.hardware.SensorManager
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,6 +40,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
@@ -65,6 +69,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import com.bikefit.ai.billing.BillingManager
 import com.bikefit.ai.camera.PoseAnalyzer
+import com.bikefit.ai.camera.VideoPoseProcessor
 import com.bikefit.ai.data.db.BikeFitDatabase
 import com.bikefit.ai.data.settings.SettingsDataStore
 import com.bikefit.ai.domain.advisor.BikeType
@@ -72,6 +77,8 @@ import com.bikefit.ai.domain.advisor.FitRecommendation
 import com.bikefit.ai.domain.advisor.FlexibilityLevel
 import com.bikefit.ai.domain.advisor.RiderBikeProfile
 import com.bikefit.ai.domain.advisor.Status
+import com.bikefit.ai.domain.analysis.CameraAngle
+import com.bikefit.ai.domain.analysis.FrontRearPose
 import com.bikefit.ai.sensor.TiltSensor
 import com.bikefit.ai.ui.screens.OnboardingScreen
 import com.bikefit.ai.ui.theme.AI_BikeFit_Theme
@@ -103,6 +110,10 @@ class MainActivity : ComponentActivity() {
             if (granted) startCamera() else viewModel.setErrorMessage("Разрешение на камеру не получено")
         }
 
+    private val pickVideo = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) viewModel.importVideo(uri)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -114,6 +125,7 @@ class MainActivity : ComponentActivity() {
             @Suppress("UNCHECKED_CAST")
             override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
                 return BikeFitViewModel(
+                    VideoPoseProcessor(this@MainActivity.applicationContext),
                     BikeFitDatabase.get(this@MainActivity).riderProfileDao()
                 ) as T
             }
@@ -130,6 +142,16 @@ class MainActivity : ComponentActivity() {
                     billing = billing,
                     onPreviewView = { previewView = it },
                     onOpenCamera = { openCamera() },
+                    onSelectAngle = { angle ->
+                        viewModel.selectAngle(angle)
+                        if (cameraRequested) startCamera()
+                    },
+                    onPickVideo = {
+                        pickVideo.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                        )
+                    },
+                    onGenerateReport = { viewModel.generateFinalReport() },
                     onStartMeasurement = {
                         if (!billing.isPremiumUnlocked() && !billing.isTrialAvailable()) {
                             viewModel.setErrorMessage("Лимит замеров исчерпан. Активируйте премиум или ключ.")
@@ -189,7 +211,7 @@ class MainActivity : ComponentActivity() {
                     p.setSurfaceProvider(view.surfaceProvider)
                 }
 
-                val analyzer = PoseAnalyzer { pose, w, h ->
+                val analyzer = PoseAnalyzer(viewModel.uiState.value.selectedAngle) { pose, w, h ->
                     // В детектор попадают только кадры активного замера.
                     if (pose != null && viewModel.uiState.value.isRecording) {
                         viewModel.processPoseForCycleDetection(pose)
@@ -251,6 +273,9 @@ fun AppRoot(
     billing: BillingManager,
     onPreviewView: (PreviewView?) -> Unit,
     onOpenCamera: () -> Unit,
+    onSelectAngle: (CameraAngle) -> Unit,
+    onPickVideo: () -> Unit,
+    onGenerateReport: () -> Unit,
     onStartMeasurement: () -> Boolean,
     onStop: () -> Unit
 ) {
@@ -267,6 +292,9 @@ fun AppRoot(
             billing = billing,
             onPreviewView = onPreviewView,
             onOpenCamera = onOpenCamera,
+            onSelectAngle = onSelectAngle,
+            onPickVideo = onPickVideo,
+            onGenerateReport = onGenerateReport,
             onStartMeasurement = onStartMeasurement,
             onStop = onStop
         )
@@ -279,6 +307,9 @@ fun MainScreen(
     billing: BillingManager,
     onPreviewView: (PreviewView?) -> Unit,
     onOpenCamera: () -> Unit,
+    onSelectAngle: (CameraAngle) -> Unit,
+    onPickVideo: () -> Unit,
+    onGenerateReport: () -> Unit,
     onStartMeasurement: () -> Boolean,
     onStop: () -> Unit
 ) {
@@ -321,6 +352,9 @@ fun MainScreen(
                 cameraOpen -> CameraAndAnalysisScreen(
                     state = state,
                     onPreviewView = onPreviewView,
+                    onSelectAngle = onSelectAngle,
+                    onPickVideo = onPickVideo,
+                    onGenerateReport = onGenerateReport,
                     onStart = onStartMeasurement,
                     onStop = {
                         cameraOpen = false
@@ -559,6 +593,9 @@ private fun checkDouble(value: String, min: Double, max: Double, name: String): 
 fun CameraAndAnalysisScreen(
     state: BikeFitUiState,
     onPreviewView: (PreviewView?) -> Unit,
+    onSelectAngle: (CameraAngle) -> Unit,
+    onPickVideo: () -> Unit,
+    onGenerateReport: () -> Unit,
     onStart: () -> Boolean,
     onStop: () -> Unit
 ) {
@@ -573,6 +610,7 @@ fun CameraAndAnalysisScreen(
 
         SkeletonOverlay(
             pose = state.lastPose,
+            frontRearPose = state.lastFrontRearPose,
             imageWidth = state.imageWidth,
             imageHeight = state.imageHeight,
             tiltDegrees = state.currentTiltDegrees,
@@ -581,17 +619,70 @@ fun CameraAndAnalysisScreen(
             onStartClick = onStart
         )
 
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 92.dp)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CameraAngle.values().forEachIndexed { index, angle ->
+                FilterChip(
+                    selected = state.selectedAngle == angle,
+                    onClick = { onSelectAngle(angle) },
+                    label = {
+                        val text = if (angle in state.capturedAngles) "${index + 1}. ${angle.label} ✓" else "${index + 1}. ${angle.label}"
+                        Text(text)
+                    }
+                )
+            }
+        }
+
+        state.importProgress?.let { progress ->
+            CircularProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
         if (state.isLoading && !state.isRecording) {
             CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
         }
 
-        Button(
-            onClick = onStop,
+        if (state.isRecording) {
+            Text(
+                text = "Крутите педали: ${state.secondsLeft} сек...",
+                color = Color.White,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 76.dp)
+            )
+        }
+
+        Row(
             modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 16.dp, bottom = 24.dp)
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 20.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Завершить")
+            Button(onClick = onStop) {
+                Text("Завершить")
+            }
+            Button(
+                onClick = onPickVideo,
+                enabled = !state.isRecording && state.importProgress == null
+            ) {
+                Text("Из галереи")
+            }
+            Button(
+                onClick = onGenerateReport,
+                enabled = state.capturedAngles.isNotEmpty()
+            ) {
+                Text("Рассчитать посадку")
+            }
         }
     }
 }
@@ -600,6 +691,7 @@ fun CameraAndAnalysisScreen(
 @Composable
 fun SkeletonOverlay(
     pose: com.bikefit.ai.domain.analysis.FramePose?,
+    frontRearPose: com.bikefit.ai.domain.analysis.FrontRearPose? = null,
     imageWidth: Int,
     imageHeight: Int,
     tiltDegrees: Float,
@@ -612,7 +704,7 @@ fun SkeletonOverlay(
 
     Box(modifier = Modifier.fillMaxSize()) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            if (pose != null && imageWidth > 0 && imageHeight > 0) {
+            if (imageWidth > 0 && imageHeight > 0) {
                 // PreviewView по умолчанию использует FILL_CENTER — учитываем обрезку кадра.
                 val sourceAspect = imageWidth.toFloat() / imageHeight
                 val targetAspect = size.width / size.height
@@ -634,12 +726,31 @@ fun SkeletonOverlay(
                     offsetY + p.y / imageHeight * scaledHeight
                 )
 
-                val pts = listOf(pose.wrist, pose.elbow, pose.shoulder, pose.hip, pose.knee, pose.ankle)
-                    .map(::mapPt)
-                for (i in 0 until pts.lastIndex) {
-                    drawLine(Color(0xFF00E676), pts[i], pts[i + 1], strokeWidth = 10f)
+                val pts = pose?.let { listOf(it.wrist, it.elbow, it.shoulder, it.hip, it.knee, it.ankle).map(::mapPt) }
+                if (pts != null) {
+                    for (i in 0 until pts.lastIndex) {
+                        drawLine(Color(0xFF00E676), pts[i], pts[i + 1], strokeWidth = 10f)
+                    }
+                    pts.forEach { drawCircle(Color.White, radius = 14f, center = it) }
                 }
-                pts.forEach { drawCircle(Color.White, radius = 14f, center = it) }
+
+                val fr = frontRearPose
+                if (fr != null) {
+                    val hips = listOf(fr.leftHip, fr.rightHip).map(::mapPt)
+                    drawLine(Color(0xFF00E676), hips[0], hips[1], strokeWidth = 10f)
+                    drawCircle(Color.White, radius = 14f, center = hips[0])
+                    drawCircle(Color.White, radius = 14f, center = hips[1])
+
+                    listOf(
+                        fr.leftHip to fr.leftAnkle,
+                        fr.rightHip to fr.rightAnkle
+                    ).forEach { (hip, ankle) ->
+            val leg = listOf(hip, ankle).map(::mapPt)
+            drawLine(Color(0xFF00E676), leg[0], leg[1], strokeWidth = 10f)
+            drawCircle(Color.White, radius = 14f, center = leg[0])
+            drawCircle(Color.White, radius = 14f, center = leg[1])
+        }
+                }
             }
         }
 
@@ -711,6 +822,13 @@ fun ReportScreen(
 
         state.errorMessage?.let { message ->
             Text(text = message, color = MaterialTheme.colorScheme.error)
+        }
+
+        state.importProgress?.let { progress ->
+            Text(
+                text = "Анализ видео: ${(progress * 100).toInt()}%",
+                style = MaterialTheme.typography.titleMedium
+            )
         }
 
         LazyColumn(

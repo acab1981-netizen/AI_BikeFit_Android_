@@ -24,8 +24,35 @@ data class CycleMetrics(
     val bestTdcFrame: FramePose?
 )
 
+/** Кадр вида спереди/сзади с обеими сторонами тела. */
+data class FrontRearPose(
+    val timestampMs: Long,
+    val leftShoulder: PointF?,
+    val rightShoulder: PointF?,
+    val leftHip: PointF,
+    val rightHip: PointF,
+    val leftKnee: PointF?,
+    val rightKnee: PointF?,
+    val leftAnkle: PointF,
+    val rightAnkle: PointF,
+    val leftHeel: PointF?,
+    val rightHeel: PointF?
+)
+
+/**
+ * Метрики фронтального/заднего ракурса.
+ * Значение отклонения со знаком: >0 — завал колена внутрь (вальгус), <0 — наружу (варус).
+ */
+data class FrontRearMetrics(
+    val leftKneeLateralDeviationRatio: Float,
+    val rightKneeLateralDeviationRatio: Float,
+    val pelvicTiltAmplitudeDeg: Float,
+    val pelvisWidthPx: Float
+)
+
 class CycleDetector {
     private val frames = mutableListOf<FramePose>()
+    private val frontRearFrames = mutableListOf<FrontRearPose>()
     private val lock = Any()
 
     fun addFrame(pose: FramePose) {
@@ -35,7 +62,17 @@ class CycleDetector {
         }
     }
 
-    fun clear() = synchronized(lock) { frames.clear() }
+    fun addFrontRearFrame(pose: FrontRearPose) {
+        synchronized(lock) {
+            frontRearFrames.add(pose)
+            if (frontRearFrames.size > MAX_FRAMES) frontRearFrames.removeAt(0)
+        }
+    }
+
+    fun clear() = synchronized(lock) {
+        frames.clear()
+        frontRearFrames.clear()
+    }
 
     fun analyze(): CycleMetrics? {
         // Снимаем снимок: список может пополняться из потока камеры.
@@ -101,6 +138,48 @@ class CycleDetector {
             bestTdcFrame = snapshot[tdcIndices[tdcIndices.size / 2]]
         )
     }
+
+    fun analyzeFrontRear(): FrontRearMetrics? {
+        val snapshot = synchronized(lock) { frontRearFrames.toList() }
+        if (snapshot.size < MIN_FRAMES) return null
+
+        val widths = snapshot.map { kotlin.math.abs(it.rightHip.x - it.leftHip.x) }
+            .filter { it > 1f }
+            .sorted()
+        if (widths.isEmpty()) return null
+        val pelvisWidth = widths[widths.size / 2]
+
+        // Положительное значение — колено уходит внутрь (вальгус), отрицательное — наружу.
+        fun deviation(hip: PointF, knee: PointF?, ankle: PointF, isLeft: Boolean): Float? {
+            if (knee == null) return null
+            val expectedX = (hip.x + ankle.x) / 2f
+            val raw = knee.x - expectedX
+            return (if (isLeft) raw else -raw) / pelvisWidth
+        }
+
+        val leftDeviations = snapshot.mapNotNull { deviation(it.leftHip, it.leftKnee, it.leftAnkle, true) }
+        val rightDeviations = snapshot.mapNotNull { deviation(it.rightHip, it.rightKnee, it.rightAnkle, false) }
+
+        val tilts = snapshot.map {
+            Math.toDegrees(
+                kotlin.math.atan2(
+                    (it.rightHip.y - it.leftHip.y).toDouble(),
+                    (it.rightHip.x - it.leftHip.x).toDouble()
+                )
+            ).toFloat().let { kotlin.math.abs(it) }
+        }.sorted()
+        val tiltHigh = tilts[(tilts.size * 0.9).toInt().coerceAtMost(tilts.lastIndex)]
+        val tiltLow = tilts[(tilts.size * 0.1).toInt()]
+
+        return FrontRearMetrics(
+            leftKneeLateralDeviationRatio = leftDeviations.averageOrZero(),
+            rightKneeLateralDeviationRatio = rightDeviations.averageOrZero(),
+            pelvicTiltAmplitudeDeg = tiltHigh - tiltLow,
+            pelvisWidthPx = pelvisWidth
+        )
+    }
+
+    private fun List<Float>.averageOrZero(): Float = if (isEmpty()) 0f else average().toFloat()
 
     private companion object {
         const val MIN_FRAMES = 15

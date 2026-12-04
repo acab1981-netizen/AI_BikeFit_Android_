@@ -1,6 +1,8 @@
 package com.bikefit.ai.domain.advisor
 
 import com.bikefit.ai.domain.analysis.CycleMetrics
+import com.bikefit.ai.domain.analysis.FrontRearMetrics
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class BikeType { ROAD, GRAVEL, MTB }
@@ -29,6 +31,15 @@ data class FitRecommendation(
     val targetRange: String,
     val status: Status,
     val advice: String
+)
+
+/** Контейнер метрик всех снятых/импортированных ракурсов. */
+data class MultiAngleSession(
+    val right: CycleMetrics? = null,
+    val left: CycleMetrics? = null,
+    val front: FrontRearMetrics? = null,
+    val rear: FrontRearMetrics? = null,
+    val hasImportedVideo: Boolean = false
 )
 
 object BikeFitAdvisor {
@@ -180,5 +191,77 @@ object BikeFitAdvisor {
         )
 
         return list
+    }
+
+    /**
+     * Мультиракурсная оценка. Высота седла считается по ноге с большим разгибанием,
+     * чтобы не перерастянуть связки более слабой стороны.
+     */
+    fun evaluate(session: MultiAngleSession, profile: RiderBikeProfile): List<FitRecommendation> {
+        val result = mutableListOf<FitRecommendation>()
+        val primary = listOfNotNull(session.right, session.left).maxByOrNull { it.avgKneeBdc }
+        if (primary != null) {
+            result.addAll(evaluate(primary, profile))
+        } else {
+            result.add(
+                FitRecommendation(
+                    "Протокол замера", 0, "Нужен боковой ракурс", Status.WARNING,
+                    "Для расчёта высоты седла снимите правый или левый бок велосипеда."
+                )
+            )
+        }
+
+        val right = session.right
+        val left = session.left
+        if (right != null && left != null) {
+            val kneeDiff = abs(right.avgKneeBdc - left.avgKneeBdc)
+            if (kneeDiff >= 4f) {
+                val shortLeg = if (right.avgKneeBdc > left.avgKneeBdc) "правой" else "левой"
+                result.add(
+                    FitRecommendation(
+                        "Асимметрия разгибания ног", kneeDiff.roundToInt(), "< 4°", Status.WARNING,
+                        "Право ${right.avgKneeBdc.roundToInt()}°, лево ${left.avgKneeBdc.roundToInt()}°. " +
+                            "Под ${shortLeg} ногу добавьте шим 2–4 мм под шип или проверьте длину шатунов."
+                    )
+                )
+            }
+            val torsoDiff = abs(right.avgTorso - left.avgTorso)
+            val shoulderDiff = abs(right.avgShoulder - left.avgShoulder)
+            if (torsoDiff >= 5f || shoulderDiff >= 5f) {
+                result.add(
+                    FitRecommendation(
+                        "Скручивание корпуса", maxOf(torsoDiff, shoulderDiff).roundToInt(), "< 5°", Status.WARNING,
+                        "Разница наклона спины ${torsoDiff.roundToInt()}° и плеча ${shoulderDiff.roundToInt()}°. " +
+                            "Проверьте симметрию посадки и положение таза на седле."
+                    )
+                )
+            }
+        }
+
+        session.front?.let { fr ->
+            val worst = maxOf(fr.leftKneeLateralDeviationRatio, fr.rightKneeLateralDeviationRatio)
+            if (worst > 0.12f) {
+                result.add(
+                    FitRecommendation(
+                        "Траектория коленей (Вальгус)", (worst * 100).roundToInt(), "< 12%", Status.WARNING,
+                        "Колено уходит внутрь по отношению к линии бедро–голеностоп. " +
+                            "Проверьте стельки/поддержку свода стопы, положение шипов или шайбы Q-фактора."
+                    )
+                )
+            }
+        }
+
+        session.rear?.let { fr ->
+            if (fr.pelvicTiltAmplitudeDeg > 5f) {
+                result.add(
+                    FitRecommendation(
+                        "Перекос / раскачка таза (вид сзади)", fr.pelvicTiltAmplitudeDeg.roundToInt(), "< 5°", Status.CRITICAL,
+                        "Опустите седло на 5–10 мм и проверьте ровность седла по линии leftHip–rightHip."
+                    )
+                )
+            }
+        }
+
+        return result
     }
 }
