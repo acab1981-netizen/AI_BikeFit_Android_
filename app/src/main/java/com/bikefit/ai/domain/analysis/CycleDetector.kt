@@ -57,12 +57,16 @@ class CycleDetector {
             // Локальный максимум Y = нижняя точка (BDC)
             if (y > smoothAnkleY[i - 1] && y > smoothAnkleY[i - 2] &&
                 y >= smoothAnkleY[i + 1] && y >= smoothAnkleY[i + 2]) {
-                if (bdcIndices.isEmpty() || i - bdcIndices.last() > 12) bdcIndices.add(i)
+                if (bdcIndices.isEmpty() ||
+                    snapshot[i].timestampMs - snapshot[bdcIndices.last()].timestampMs >= 350L
+                ) bdcIndices.add(i)
             }
             // Локальный минимум Y = верхняя точка (TDC)
             if (y < smoothAnkleY[i - 1] && y < smoothAnkleY[i - 2] &&
                 y <= smoothAnkleY[i + 1] && y <= smoothAnkleY[i + 2]) {
-                if (tdcIndices.isEmpty() || i - tdcIndices.last() > 12) tdcIndices.add(i)
+                if (tdcIndices.isEmpty() ||
+                    snapshot[i].timestampMs - snapshot[tdcIndices.last()].timestampMs >= 350L
+                ) tdcIndices.add(i)
             }
         }
 
@@ -77,8 +81,11 @@ class CycleDetector {
             AngleCalculator.calculateAngle(f.shoulder, f.hip, f.knee)
         }
 
-        val hipYs = snapshot.map { it.hip.y }
-        val hipAmp = (hipYs.maxOrNull() ?: 0f) - (hipYs.minOrNull() ?: 0f)
+        // Перцентили вместо max/min: один выброс ML Kit не должен ломать раскачку таза.
+        val sortedHipY = snapshot.map { it.hip.y }.sorted()
+        val p90 = sortedHipY[(sortedHipY.size * 0.9).toInt().coerceAtMost(sortedHipY.lastIndex)]
+        val p10 = sortedHipY[(sortedHipY.size * 0.1).toInt()]
+        val hipAmp = p90 - p10
         val torsoLen = snapshot.map {
             kotlin.math.hypot((it.shoulder.x - it.hip.x).toDouble(), (it.shoulder.y - it.hip.y).toDouble()).toFloat()
         }.average().toFloat().coerceAtLeast(1f)
@@ -96,7 +103,7 @@ class CycleDetector {
     }
 
     private companion object {
-        const val MIN_FRAMES = 30
+        const val MIN_FRAMES = 15
         const val MAX_FRAMES = 600
     }
 }

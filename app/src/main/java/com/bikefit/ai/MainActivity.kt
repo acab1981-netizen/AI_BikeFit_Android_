@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.hardware.SensorManager
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -38,6 +39,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -331,10 +333,16 @@ fun MainScreen(
                         viewModel.resetAnalysis()
                         cameraOpen = true
                         onOpenCamera()
+                    },
+                    onEditProfile = {
+                        viewModel.resetAnalysis()
+                        cameraOpen = false
+                        onStop()
                     }
                 )
                 else -> InputAndStartScreen(
                     billing = billing,
+                    initialProfile = viewModel.currentProfile,
                     onStart = { profile ->
                         viewModel.saveProfile(profile)
                         cameraOpen = true
@@ -348,23 +356,27 @@ fun MainScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun InputAndStartScreen(billing: BillingManager, onStart: (RiderBikeProfile) -> Unit) {
-    var height by remember { mutableStateOf("1780") }
-    var inseam by remember { mutableStateOf("830") }
-    var torso by remember { mutableStateOf("") }
-    var arm by remember { mutableStateOf("") }
-    var crank by remember { mutableStateOf("172.5") }
-    var stack by remember { mutableStateOf("") }
-    var reach by remember { mutableStateOf("") }
-    var stem by remember { mutableStateOf("100") }
-    var stemAngle by remember { mutableStateOf("0") }
-    var spacers by remember { mutableStateOf("20") }
+fun InputAndStartScreen(
+    billing: BillingManager,
+    initialProfile: RiderBikeProfile,
+    onStart: (RiderBikeProfile) -> Unit
+) {
+    var height by remember { mutableStateOf(initialProfile.heightMm.toString()) }
+    var inseam by remember { mutableStateOf(initialProfile.inseamMm.toString()) }
+    var torso by remember { mutableStateOf(initialProfile.torsoMm?.toString().orEmpty()) }
+    var arm by remember { mutableStateOf(initialProfile.armMm?.toString().orEmpty()) }
+    var crank by remember { mutableStateOf(initialProfile.crankLengthMm.toString()) }
+    var stack by remember { mutableStateOf(initialProfile.frameStackMm?.toString().orEmpty()) }
+    var reach by remember { mutableStateOf(initialProfile.frameReachMm?.toString().orEmpty()) }
+    var stem by remember { mutableStateOf(initialProfile.stemLengthMm.toString()) }
+    var stemAngle by remember { mutableStateOf(initialProfile.stemAngleDeg.toString()) }
+    var spacers by remember { mutableStateOf(initialProfile.spacersHeightMm.toString()) }
     var licenseKey by remember { mutableStateOf("") }
     var premium by remember { mutableStateOf(billing.isPremiumUnlocked()) }
     var expandedBike by remember { mutableStateOf(false) }
     var expandedFlex by remember { mutableStateOf(false) }
-    var bikeType by remember { mutableStateOf(BikeType.ROAD) }
-    var flexibility by remember { mutableStateOf(FlexibilityLevel.MEDIUM) }
+    var bikeType by remember { mutableStateOf(initialProfile.bikeType) }
+    var flexibility by remember { mutableStateOf(initialProfile.flexibility) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     Column(
@@ -596,13 +608,31 @@ fun SkeletonOverlay(
     onStartClick: (() -> Boolean)? = null
 ) {
     val isLevelOk = kotlin.math.abs(tiltDegrees) <= 2.0f
+    val context = LocalContext.current
 
     Box(modifier = Modifier.fillMaxSize()) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             if (pose != null && imageWidth > 0 && imageHeight > 0) {
-                val scaleX = size.width / imageWidth.toFloat()
-                val scaleY = size.height / imageHeight.toFloat()
-                fun mapPt(p: android.graphics.PointF) = Offset(p.x * scaleX, p.y * scaleY)
+                // PreviewView по умолчанию использует FILL_CENTER — учитываем обрезку кадра.
+                val sourceAspect = imageWidth.toFloat() / imageHeight
+                val targetAspect = size.width / size.height
+                val scaledWidth: Float
+                val scaledHeight: Float
+                if (sourceAspect > targetAspect) {
+                    // Источник шире экрана — обрезаем по X.
+                    scaledHeight = size.height
+                    scaledWidth = size.height * sourceAspect
+                } else {
+                    // Источник уже экрана — обрезаем по Y.
+                    scaledWidth = size.width
+                    scaledHeight = size.width / sourceAspect
+                }
+                val offsetX = (size.width - scaledWidth) / 2f
+                val offsetY = (size.height - scaledHeight) / 2f
+                fun mapPt(p: android.graphics.PointF) = Offset(
+                    offsetX + p.x / imageWidth * scaledWidth,
+                    offsetY + p.y / imageHeight * scaledHeight
+                )
 
                 val pts = listOf(pose.wrist, pose.elbow, pose.shoulder, pose.hip, pose.knee, pose.ankle)
                     .map(::mapPt)
@@ -642,7 +672,15 @@ fun SkeletonOverlay(
 
         if (onStartClick != null) {
             Button(
-                onClick = { if (onStartClick()) { /* запущено */ } },
+                onClick = {
+                    if (!onStartClick()) {
+                        Toast.makeText(
+                            context,
+                            "Замер не запущен: выровняйте телефон или проверьте лимит замеров",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
                 enabled = isLevelOk && !isRecording,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -656,7 +694,11 @@ fun SkeletonOverlay(
 }
 
 @Composable
-fun ReportScreen(state: BikeFitUiState, onRestart: () -> Unit) {
+fun ReportScreen(
+    state: BikeFitUiState,
+    onRestart: () -> Unit,
+    onEditProfile: () -> Unit
+) {
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -680,6 +722,9 @@ fun ReportScreen(state: BikeFitUiState, onRestart: () -> Unit) {
 
         Button(onClick = onRestart, modifier = Modifier.fillMaxWidth()) {
             Text("Сделать контрольный замер")
+        }
+        OutlinedButton(onClick = onEditProfile, modifier = Modifier.fillMaxWidth()) {
+            Text("Изменить параметры велосипеда")
         }
     }
 }

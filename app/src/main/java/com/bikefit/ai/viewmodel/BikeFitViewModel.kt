@@ -87,6 +87,7 @@ class BikeFitViewModel(
 
     fun stopAnalysis() {
         analysisCancelled = true
+        cycleDetector.clear()
         _uiState.value = _uiState.value.copy(isRecording = false, isLoading = false)
     }
 
@@ -128,16 +129,16 @@ class BikeFitViewModel(
             // Пользователь нажал «Завершить» — не считаем метрики по неполным данным.
             if (analysisCancelled) return@launch
 
-            if (count == 0) {
-                // 2. По окончании замера: Запускаем расчет биомеханики
+            // Расчёт строго по таймеру и только если запись не была прервана.
+            if (count == 0 && _uiState.value.isRecording) {
                 calculateMetricsAndRecommend()
                 _uiState.value = _uiState.value.copy(isRecording = false, isLoading = false)
-            } else if (currentPose == null) {
-                 _uiState.value = _uiState.value.copy(errorMessage = "Ошибка захвата данных. Попробуйте снова.")
-                 _uiState.value = _uiState.value.copy(isRecording = false, isLoading = false)
-            } else {
-                // Если по какой-то причине цикл прервался раньше 10 секунд
-                 calculateMetricsAndRecommend()
+            } else if (currentPose == null && !analysisCancelled) {
+                _uiState.value = _uiState.value.copy(
+                    errorMessage = "Ошибка захвата данных. Попробуйте снова.",
+                    isRecording = false,
+                    isLoading = false
+                )
             }
         }
         return true
@@ -166,14 +167,9 @@ class BikeFitViewModel(
      * чтобы непрерывно подавать данные в CycleDetector.
      */
     fun processPoseForCycleDetection(pose: com.bikefit.ai.domain.analysis.FramePose?) {
-
-        // Обновляем детектор кадра
-        cycleDetector.addFrame(pose ?: return)
-        
-        // UI-состояние позы обновляет onPoseDetected — здесь только накапливаем кадры.
-
-        // NOTE: Здесь может быть добавлена логика периодического обновления "прогресса"
-        // или предварительная валидация данных, но пока оставим это на финальный этап.
+        // Кадры копятся только во время активной записи.
+        if (!_uiState.value.isRecording || pose == null) return
+        cycleDetector.addFrame(pose)
     }
 
     /**

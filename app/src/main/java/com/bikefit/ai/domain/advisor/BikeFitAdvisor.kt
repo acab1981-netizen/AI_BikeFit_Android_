@@ -78,10 +78,21 @@ object BikeFitAdvisor {
             " Также ваши шатуны (${profile.crankLengthMm} мм) длинноваты для инсима ${profile.inseamMm} мм — переход на 165–170 мм раскроет бедро."
         } else ""
 
+        // Как именно поднять руль — зависит от колец и угла выноса.
+        val raiseHint = buildString {
+            if (profile.spacersHeightMm < 20) {
+                append(" Добавьте 10 мм колец под вынос (сейчас ${profile.spacersHeightMm} мм).")
+            }
+            if (profile.stemAngleDeg < 0) {
+                append(" Переверните вынос вверх или поставьте вынос с углом +6° (сейчас ${profile.stemAngleDeg}°).")
+            }
+            if (isEmpty()) append(" Поднимите руль на 10 мм или сдвиньте седло чуть вперед.")
+        }
+
         list.add(
             if (hip < hipMin) {
                 FitRecommendation("Угол бедра в верхней точке", hip.roundToInt(), "> ${hipMin.toInt()}°", Status.WARNING,
-                    "Слишком закрытый угол в верхней мертвой точке. Поднимите руль на 10 мм или сдвиньте седло чуть вперед.$crankHint")
+                    "Слишком закрытый угол в верхней мертвой точке.$raiseHint$crankHint")
             } else {
                 FitRecommendation("Угол бедра в верхней точке", hip.roundToInt(), "> ${hipMin.toInt()}°", Status.OPTIMAL,
                     "Свободное прохождение верхней мертвой точки без пережатия.")
@@ -96,22 +107,77 @@ object BikeFitAdvisor {
         }
         val shoulder = metrics.avgShoulder
         val elbow = metrics.avgElbow
+        // Уточнение по опциональным параметрам рамы и антропометрии.
+        val profileHint = buildString {
+            val torso = profile.torsoMm
+            val arm = profile.armMm
+            val reach = profile.frameReachMm
+            val stack = profile.frameStackMm
+            if (torso != null && arm != null && reach != null) {
+                val upper = torso + arm
+                when {
+                    upper - reach > 60 -> append(" Сумма торса и рук ${upper} мм больше reach рамы ${reach} мм — посадка растянута.")
+                    reach - upper > 60 -> append(" Reach рамы ${reach} мм больше суммы торса и рук ${upper} мм — вынос может быть слишком длинным.")
+                }
+            }
+            if (stack != null && reach != null && stack.toFloat() / reach < 1.3f) {
+                append(" Stack ${stack} мм при reach ${reach} мм — низкая рама, проверьте перепад.")
+            }
+        }
         val reachAdvice = when {
             elbow > 168f || shoulder > sMax -> {
                 val targetStem = (profile.stemLengthMm - 15).coerceAtLeast(60)
                 FitRecommendation("Длина посадки (Кокпит)", shoulder.roundToInt(), "${sMin.toInt()}–${sMax.toInt()}°", Status.WARNING,
-                    "Посадка растянута (локоть ${elbow.roundToInt()}°). Замените вынос ${profile.stemLengthMm} мм на ~$targetStem мм или сдвиньте седло вперед на 5–10 мм.")
+                    "Посадка растянута (локоть ${elbow.roundToInt()}°). Замените вынос ${profile.stemLengthMm} мм на ~$targetStem мм или сдвиньте седло вперед на 5–10 мм.$profileHint")
             }
             shoulder < sMin -> {
                 val targetStem = (profile.stemLengthMm + 15).coerceAtMost(140)
                 val spacerNote = if (profile.spacersHeightMm >= 10) " или уберите 10–15 мм колец из-под выноса" else ""
                 FitRecommendation("Длина посадки (Кокпит)", shoulder.roundToInt(), "${sMin.toInt()}–${sMax.toInt()}°", Status.WARNING,
-                    "Посадка слишком короткая/вертикальная. Установите вынос ~$targetStem мм (сейчас ${profile.stemLengthMm} мм)$spacerNote.")
+                    "Посадка слишком короткая/вертикальная. Установите вынос ~$targetStem мм (сейчас ${profile.stemLengthMm} мм)$spacerNote.$profileHint")
             }
             else -> FitRecommendation("Длина посадки (Кокпит)", shoulder.roundToInt(), "${sMin.toInt()}–${sMax.toInt()}°", Status.OPTIMAL,
                 "Баланс длины выноса (${profile.stemLengthMm} мм) и сгиба локтя (${elbow.roundToInt()}°) в норме.")
         }
         list.add(reachAdvice)
+
+        // Карточка 4 — наклон корпуса (спины).
+        val torso = metrics.avgTorso
+        val tShift = when (profile.flexibility) {
+            FlexibilityLevel.LOW -> 4f
+            FlexibilityLevel.MEDIUM -> 0f
+            FlexibilityLevel.HIGH -> -4f
+        }
+        val torsoRange = when (profile.bikeType) {
+            BikeType.ROAD -> 35f..45f
+            BikeType.GRAVEL -> 45f..55f
+            BikeType.MTB -> 50f..65f
+        }
+        val torsoMin = torsoRange.start + tShift
+        val torsoMax = torsoRange.endInclusive + tShift
+        list.add(
+            when {
+                torso > torsoMax -> {
+                    val advice = if (profile.spacersHeightMm >= 10) {
+                        "Спина слишком вертикальна. Уберите 10–15 мм колец из-под выноса."
+                    } else if (profile.stemAngleDeg > -6) {
+                        "Спина слишком вертикальна. Переверните вынос вниз или поставьте вынос с отрицательным углом (-6°...-17°)."
+                    } else {
+                        "Спина слишком вертикальна. Проверьте положение седла и высоту руля."
+                    }
+                    FitRecommendation("Наклон корпуса (Спина)", torso.roundToInt(), "${torsoMin.toInt()}–${torsoMax.toInt()}°", Status.WARNING, advice)
+                }
+                torso < torsoMin -> {
+                    val advice = if (profile.spacersHeightMm <= 25) {
+                        "Посадка слишком низкая/агрессивная. Добавьте 10–15 мм колец (если позволяет шток) или установите вынос с углом +6°...+17°."
+                    } else {
+                        "Посадка слишком низкая/агрессивная. Увеличьте угол выноса или поднимите руль."
+                    }
+                    FitRecommendation("Наклон корпуса (Спина)", torso.roundToInt(), "${torsoMin.toInt()}–${torsoMax.toInt()}°", Status.WARNING, advice)
+                }
+                else -> FitRecommendation("Наклон корпуса (Спина)", torso.roundToInt(), "${torsoMin.toInt()}–${torsoMax.toInt()}°", Status.OPTIMAL, "Наклон корпуса в целевом диапазоне.")
+            }
+        )
 
         return list
     }
