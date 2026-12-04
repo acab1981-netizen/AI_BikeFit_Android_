@@ -457,7 +457,7 @@ fun MainScreen(
                     title = { Text("Ошибка") },
                     text = { Text(error) },
                     confirmButton = {
-                        Button(onClick = { viewModel.clearErrorMessage() }) { Text("РћРљ") }
+                        Button(onClick = { viewModel.clearErrorMessage() }) { Text("ОК") }
                     }
                 )
             }
@@ -647,7 +647,7 @@ fun InputAndStartScreen(
             FilterChip(
                 selected = rideGoal == RideGoal.AERO,
                 onClick = { rideGoal = RideGoal.AERO },
-                label = { Text("РЎРїРѕСЂС' / РђСЌСЂРѕ") }
+                label = { Text("Спорт / Аэро") }
             )
         }
 
@@ -727,13 +727,13 @@ fun InputAndStartScreen(
                 FilterChip(
                     selected = crank == preset,
                     onClick = { crank = preset },
-                    label = { Text("$preset РјРј") }
+                    label = { Text("$preset мм") }
                 )
             }
             FilterChip(
                 selected = crank !in crankPresets,
                 onClick = { crank = "" },
-                label = { Text("РЎРІРѕС'") }
+                label = { Text("Свот") }
             )
         }
         NumericField(crank, { crank = it }, "Длина шатунов, мм (160–175)")
@@ -774,10 +774,10 @@ fun InputAndStartScreen(
         Button(
             onClick = {
                 val errors = buildList {
-                    checkInt(height, 1400, 2100, "Р РѕСЃС'")?.let(::add)
+                    checkInt(height, 1400, 2100, "Рост")?.let(::add)
                     checkInt(inseam, 600, 1050, "Инсим")?.let(::add)
-                    checkOptionalInt(torso, 400, 700, "РўРѕСЂСЃ")?.let(::add)
-                    checkOptionalInt(arm, 500, 850, "Р СѓРєРё")?.let(::add)
+                    checkOptionalInt(torso, 400, 700, "Торс")?.let(::add)
+                    checkOptionalInt(arm, 500, 850, "Руки")?.let(::add)
                     checkDouble(crank, 160.0, 175.0, "Шатуны")?.let(::add)
                     checkOptionalInt(stack, 480, 640, "Stack")?.let(::add)
                     checkOptionalInt(reach, 350, 430, "Reach")?.let(::add)
@@ -847,7 +847,7 @@ private fun flexibilityLabel(level: FlexibilityLevel): String = when (level) {
 }
 
 private fun bikeTypeLabel(type: BikeType): String = when (type) {
-    BikeType.ROAD -> "РЁРѕСЃСЃРµ"
+    BikeType.ROAD -> "Шоссе"
     BikeType.GRAVEL -> "Гравий"
     BikeType.MTB -> "MTB"
 }
@@ -890,12 +890,13 @@ fun CameraAndAnalysisScreen(
     expressMode: Boolean = false
 ) {
     val context = LocalContext.current
-    val trackedPose = state.lastTrackedPose?.takeIf { it.isLocked }
-    val personInFrame = trackedPose != null
+    val sideLockedPose = state.lastTrackedPose?.takeIf { it.isLocked }
     val isSideAngle = state.selectedAngle == CameraAngle.RIGHT_SIDE ||
         state.selectedAngle == CameraAngle.LEFT_SIDE
-    val livePose = trackedPose?.frame
+    val personInFrame = if (isSideAngle) sideLockedPose != null else state.lastFrontRearPose != null
+    val livePose = sideLockedPose?.frame
     val kneeDeg = livePose?.let { AngleCalculator.calculateAngle(it.hip, it.knee, it.ankle) }
+    val hipDeg = livePose?.let { AngleCalculator.calculateAngle(it.shoulder, it.hip, it.knee) }
     val spineDeg = livePose?.let { AngleCalculator.calculateTorsoAngle(it.hip, it.shoulder) }
     var showAngles by remember { mutableStateOf(false) }
     BoxWithConstraints(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
@@ -913,17 +914,18 @@ fun CameraAndAnalysisScreen(
         }
 
         SkeletonOverlay(
-            pose = trackedPose?.frame,
             frontRearPose = state.lastFrontRearPose,
             imageWidth = state.imageWidth,
             imageHeight = state.imageHeight,
-            trackedPose = trackedPose,
+            trackedPose = state.lastTrackedPose,
+            isSideAngle = isSideAngle,
             liveAngleStats = state.liveAngleStats,
             showAngles = showAngles
         )
 
-        // Живой HUD-спидометр углов (боковой ракурс, человек в кадре).
-        if (personInFrame && isSideAngle && livePose != null && kneeDeg != null && spineDeg != null) {
+        // HUD с текущими углами: показываем только при захваченном трекере и валидных углах.
+        val hasValidAngles = listOfNotNull(kneeDeg, hipDeg, spineDeg).any { it > 0f }
+        if (sideLockedPose != null && sideLockedPose.isLocked && isSideAngle && livePose != null && hasValidAngles) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -933,12 +935,17 @@ fun CameraAndAnalysisScreen(
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                     Text(
-                        text = "Колено: ${kneeDeg.toInt()}°",
+                        text = "Колено: ${kneeDeg?.toInt() ?: 0}°",
                         color = Color.White,
                         style = MaterialTheme.typography.labelLarge
                     )
                     Text(
-                        text = "Спина: ${spineDeg.toInt()}°",
+                        text = "Бедро: ${hipDeg?.toInt() ?: 0}°",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Text(
+                        text = "Спина: ${spineDeg?.toInt() ?: 0}°",
                         color = Color.White,
                         style = MaterialTheme.typography.labelLarge
                     )
@@ -1056,7 +1063,7 @@ fun CameraAndAnalysisScreen(
                                 selected = state.prepSeconds == sec,
                                 onClick = { onSetPrepSeconds(sec) },
                                 enabled = !state.isCountingDown && !state.isRecording,
-                                label = { Text("$sec СЃ") }
+                                label = { Text("$sec с") }
                             )
                         }
                     }
@@ -1076,7 +1083,7 @@ fun CameraAndAnalysisScreen(
 
                 if (!importingVideo) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
+                                                FilterChip(
                             selected = showAngles,
                             onClick = { showAngles = !showAngles },
                             label = { Text("Углы") }
@@ -1138,10 +1145,9 @@ fun CameraAndAnalysisScreen(
     }
 }
 
-/** Оверлей скелета по разделу 7 ТЗ: боковой + фронтальный/задний, масштаб с учётом FILL_CENTER. */
+/** Оверлей скелета: линии рисуются только при валидном захвате трекера. */
 @Composable
 fun SkeletonOverlay(
-    pose: com.bikefit.ai.domain.analysis.FramePose?,
     frontRearPose: com.bikefit.ai.domain.analysis.FrontRearPose? = null,
     imageWidth: Int,
     imageHeight: Int,
@@ -1150,10 +1156,13 @@ fun SkeletonOverlay(
     isRecording: Boolean = false,
     onStartClick: (() -> Boolean)? = null,
     trackedPose: TrackedSidePose? = null,
+    isSideAngle: Boolean = true,
     liveAngleStats: LiveAngleStats? = null,
     showAngles: Boolean = false
 ) {
-    val personInFrame = trackedPose?.isLocked == true || frontRearPose != null
+    val sideLocked = isSideAngle && trackedPose != null && trackedPose.isLocked
+    val frontRearValid = !isSideAngle && frontRearPose != null
+    val personInFrame = sideLocked || frontRearValid
     Box(modifier = Modifier.fillMaxSize()) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             if (!personInFrame) {
@@ -1208,7 +1217,9 @@ fun SkeletonOverlay(
                 offsetY + p.y / imageHeight * scaledHeight
             )
 
-            trackedPose?.takeIf { it.isLocked }?.frame?.let { p ->
+            // Боковой режим: рисуем скелет только когда трекер захватил человека (isLocked).
+            if (sideLocked) {
+                val p = trackedPose!!.frame
                 val armChain = listOf(p.wrist, p.elbow, p.shoulder).map(::mapPt)
                 val bodyChain = listOf(p.shoulder, p.hip, p.knee, p.ankle).map(::mapPt)
                 for (chain in listOf(armChain, bodyChain)) {
@@ -1219,7 +1230,7 @@ fun SkeletonOverlay(
                 armChain.forEach { drawCircle(Color.White, radius = 14f, center = it) }
                 bodyChain.drop(1).forEach { drawCircle(Color.White, radius = 14f, center = it) }
 
-                if (showAngles && trackedPose?.isLocked == true) {
+                if (showAngles) {
                     val stats = liveAngleStats
                     val kneeCurrent = AngleCalculator.calculateAngle(p.hip, p.knee, p.ankle)
                     val hipCurrent = AngleCalculator.calculateAngle(p.shoulder, p.hip, p.knee)
@@ -1230,8 +1241,8 @@ fun SkeletonOverlay(
                     val density = density
                     val baseOffset = 40f * density
 
-                    fun drawBadge(anchor: Offset, a: Offset, b: Offset, c: Offset, label: String, current: Float, maxV: Float?, minV: Float?) {
-                        // Bisector points outward from the joint bend.
+                    fun drawBadge(anchor: Offset, a: Offset, b: Offset, c: Offset, current: Float, maxV: Float?, minV: Float?) {
+                        // Биссектриса угла сустава, направленная наружу от сгиба.
                         val ba = Offset(a.x - b.x, a.y - b.y)
                         val bc = Offset(c.x - b.x, c.y - b.y)
                         val baLen = kotlin.math.sqrt(ba.x * ba.x + ba.y * ba.y).coerceAtLeast(1f)
@@ -1257,7 +1268,7 @@ fun SkeletonOverlay(
                         } while (tries < 6)
                         placed.add(rect)
 
-                        // Leader line
+                        // Выноска до сустава.
                         drawLine(
                             color = Color(0xCCFFFFFF),
                             start = anchor,
@@ -1271,9 +1282,9 @@ fun SkeletonOverlay(
                             cornerRadius = CornerRadius(8f * density, 8f * density)
                         )
                         drawContext.canvas.nativeCanvas.apply {
-                            val maxText = if (maxV != null) "▲ ${maxV.toInt()}°" else "▲ --"
-                            val curText = "${current.toInt()}°"
-                            val minText = if (minV != null) "▼ ${minV.toInt()}°" else "▼ --"
+                            val maxText = if (maxV != null) "\u25B2 ${maxV.toInt()}\u00B0" else "\u25B2 --"
+                            val curText = "${current.toInt()}\u00B0"
+                            val minText = if (minV != null) "\u25BC ${minV.toInt()}\u00B0" else "\u25BC --"
                             val paintMax = android.graphics.Paint().apply {
                                 color = android.graphics.Color.parseColor("#4ADE80")
                                 textSize = 10f * density
@@ -1308,14 +1319,16 @@ fun SkeletonOverlay(
                     val kneePt = mapPt(p.knee)
                     val anklePt = mapPt(p.ankle)
 
-                    drawBadge(kneePt, hipPt, kneePt, anklePt, "Knee", kneeCurrent, stats?.knee?.maxDeg, stats?.knee?.minDeg)
-                    drawBadge(hipPt, shoulderPt, hipPt, kneePt, "Hip", hipCurrent, stats?.hip?.maxDeg, stats?.hip?.minDeg)
-                    drawBadge(elbowPt, shoulderPt, elbowPt, wristPt, "Elbow", elbowCurrent, stats?.elbow?.maxDeg, stats?.elbow?.minDeg)
-                    drawBadge(shoulderPt, hipPt, shoulderPt, elbowPt, "Shoulder", shoulderCurrent, stats?.shoulder?.maxDeg, stats?.shoulder?.minDeg)
+                    drawBadge(kneePt, hipPt, kneePt, anklePt, kneeCurrent, stats?.knee?.maxDeg, stats?.knee?.minDeg)
+                    drawBadge(hipPt, shoulderPt, hipPt, kneePt, hipCurrent, stats?.hip?.maxDeg, stats?.hip?.minDeg)
+                    drawBadge(elbowPt, shoulderPt, elbowPt, wristPt, elbowCurrent, stats?.elbow?.maxDeg, stats?.elbow?.minDeg)
+                    drawBadge(shoulderPt, hipPt, shoulderPt, elbowPt, shoulderCurrent, stats?.shoulder?.maxDeg, stats?.shoulder?.minDeg)
                 }
             }
 
-            frontRearPose?.let { fr ->
+            // Фронт/тыл: сохраняем текущую проверку валидности (двусторонняя поза присутствует).
+            if (frontRearValid) {
+                val fr = frontRearPose!!
                 val leftHip = mapPt(fr.leftHip)
                 val rightHip = mapPt(fr.rightHip)
                 val leftAnkle = mapPt(fr.leftAnkle)
@@ -1351,7 +1364,7 @@ fun SkeletonOverlay(
                 color = Color(0x99000000)
             ) {
                 Text(
-                    text = "Встаньте в кадр полностью на расстоянии 2–2.5 м",
+                    text = "Встаньте в кадр полностью, на расстоянии 2–2.5 м",
                     color = Color.White,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     style = MaterialTheme.typography.bodyMedium
@@ -1360,6 +1373,7 @@ fun SkeletonOverlay(
         }
     }
 }
+
 @Composable
 fun ReportScreen(
     state: BikeFitUiState,
@@ -1428,7 +1442,7 @@ fun WhatIfCalculator(recommendations: List<FitRecommendation>) {
     val currentKnee = recommendations
         .firstOrNull { it.title.startsWith("Высота седла") }?.measuredDeg?.toFloat() ?: 145f
     val currentSpine = recommendations
-        .firstOrNull { it.title.contains("РЎРїРёРЅР°") }?.measuredDeg?.toFloat() ?: 40f
+        .firstOrNull { it.title.contains("Спина") }?.measuredDeg?.toFloat() ?: 40f
 
     // Прогноз колена: 1 мм высоты седла ≈ KNEE_MM_TO_DEG° угла в нижней точке.
     val predictedKnee = currentKnee + saddleDeltaMm * KNEE_MM_TO_DEG
@@ -1481,7 +1495,7 @@ fun WhatIfCalculator(recommendations: List<FitRecommendation>) {
                         steps = 39
                     )
                     Text(
-                        "РџСЂРѕРіРЅРѕР· СЃРїРёРЅС‹: ${"%.1f".format(predictedSpine)}В° " +
+                        "Прогноз спины: ${"%.1f".format(predictedSpine)}° " +
                             "(${if (predictedSpineDelta >= 0) "+" else ""}${"%.1f".format(predictedSpineDelta)}°, сейчас ${currentSpine.toInt()}°)",
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold
@@ -1515,7 +1529,7 @@ fun RecommendationCard(rec: FitRecommendation) {
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    "${rec.measuredDeg}В° (РЅРѕСЂРјР° ${rec.targetRange})",
+                    "${rec.measuredDeg}° (норма ${rec.targetRange})",
                     color = borderColor,
                     fontWeight = FontWeight.Bold
                 )
@@ -1535,7 +1549,7 @@ fun RecommendationCard(rec: FitRecommendation) {
 
 /** Парсит targetRange вида «140–150°» / «> 70°». null — диапазон не распознан. */
 private fun parseTargetRange(range: String): Pair<Float, Float?>? {
-    val cleaned = range.replace("В°", "").trim()
+    val cleaned = range.replace("°", "").trim()
     if (cleaned.startsWith(">")) {
         val v = cleaned.drop(1).trim().toFloatOrNull() ?: return null
         return v to null
