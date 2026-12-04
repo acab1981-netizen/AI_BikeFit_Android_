@@ -43,6 +43,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -59,7 +60,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import com.bikefit.ai.billing.BillingManager
 import com.bikefit.ai.camera.PoseAnalyzer
@@ -75,9 +75,7 @@ import com.bikefit.ai.ui.screens.OnboardingScreen
 import com.bikefit.ai.ui.theme.AI_BikeFit_Theme
 import com.bikefit.ai.viewmodel.BikeFitUiState
 import com.bikefit.ai.viewmodel.BikeFitViewModel
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -85,12 +83,10 @@ import java.util.concurrent.Executors
 class MainActivity : ComponentActivity() {
 
     private lateinit var viewModel: BikeFitViewModel
-    private lateinit var previewView: PreviewView
+    private var previewView: PreviewView? = null
     private lateinit var tiltSensor: TiltSensor
     private lateinit var settings: SettingsDataStore
     private lateinit var billing: BillingManager
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
     private var cameraProvider: ProcessCameraProvider? = null
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var poseAnalyzer: PoseAnalyzer? = null
@@ -109,7 +105,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        previewView = PreviewView(this)
         settings = SettingsDataStore(this)
         billing = BillingManager()
 
@@ -117,7 +112,6 @@ class MainActivity : ComponentActivity() {
             @Suppress("UNCHECKED_CAST")
             override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
                 return BikeFitViewModel(
-                    SavedStateHandle(),
                     BikeFitDatabase.get(this@MainActivity).riderProfileDao()
                 ) as T
             }
@@ -132,9 +126,18 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     settings = settings,
                     billing = billing,
-                    previewView = previewView,
+                    onPreviewView = { previewView = it },
                     onOpenCamera = { openCamera() },
-                    onStartMeasurement = { viewModel.startAnalysis() },
+                    onStartMeasurement = {
+                        if (!billing.isPremiumUnlocked() && !billing.isTrialAvailable()) {
+                            viewModel.setErrorMessage("Лимит замеров исчерпан. Активируйте премиум или ключ.")
+                            false
+                        } else {
+                            val started = viewModel.startAnalysis()
+                            if (started) billing.useTrialAnalysis()
+                            started
+                        }
+                    },
                     onStop = { stopRecording() }
                 )
             }
@@ -180,7 +183,8 @@ class MainActivity : ComponentActivity() {
                 cameraProvider = provider
 
                 val preview = Preview.Builder().build().also { p ->
-                    p.setSurfaceProvider(previewView.surfaceProvider)
+                    val view = previewView ?: throw IllegalStateException("Предпросмотр камеры не готов")
+                    p.setSurfaceProvider(view.surfaceProvider)
                 }
 
                 val analyzer = PoseAnalyzer { pose, w, h ->
@@ -243,7 +247,7 @@ fun AppRoot(
     viewModel: BikeFitViewModel,
     settings: SettingsDataStore,
     billing: BillingManager,
-    previewView: PreviewView,
+    onPreviewView: (PreviewView?) -> Unit,
     onOpenCamera: () -> Unit,
     onStartMeasurement: () -> Boolean,
     onStop: () -> Unit
@@ -259,7 +263,7 @@ fun AppRoot(
         MainScreen(
             viewModel = viewModel,
             billing = billing,
-            previewView = previewView,
+            onPreviewView = onPreviewView,
             onOpenCamera = onOpenCamera,
             onStartMeasurement = onStartMeasurement,
             onStop = onStop
@@ -271,7 +275,7 @@ fun AppRoot(
 fun MainScreen(
     viewModel: BikeFitViewModel,
     billing: BillingManager,
-    previewView: PreviewView,
+    onPreviewView: (PreviewView?) -> Unit,
     onOpenCamera: () -> Unit,
     onStartMeasurement: () -> Boolean,
     onStop: () -> Unit
@@ -280,7 +284,7 @@ fun MainScreen(
     var cameraOpen by remember { mutableStateOf(false) }
 
     val finished = cameraOpen && !state.isRecording && !state.isLoading &&
-        (state.recommendations.isNotEmpty() || state.errorMessage != null)
+        state.recommendations.isNotEmpty()
 
     LaunchedEffect(finished) {
         if (finished) {
@@ -291,10 +295,30 @@ fun MainScreen(
 
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            state.errorMessage?.let { error ->
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 80.dp, start = 16.dp, end = 16.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(error, color = MaterialTheme.colorScheme.onErrorContainer)
+                        Spacer(Modifier.height(8.dp))
+                        Button(onClick = {
+                            viewModel.resetAnalysis()
+                            cameraOpen = false
+                            onStop()
+                        }) { Text("Вернуться к вводу") }
+                    }
+                }
+            }
+
             when {
                 cameraOpen -> CameraAndAnalysisScreen(
                     state = state,
-                    previewView = previewView,
+                    onPreviewView = onPreviewView,
                     onStart = onStartMeasurement,
                     onStop = {
                         cameraOpen = false
@@ -522,12 +546,18 @@ private fun checkDouble(value: String, min: Double, max: Double, name: String): 
 @Composable
 fun CameraAndAnalysisScreen(
     state: BikeFitUiState,
-    previewView: PreviewView,
+    onPreviewView: (PreviewView?) -> Unit,
     onStart: () -> Boolean,
     onStop: () -> Unit
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
-        AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+        AndroidView(
+            factory = { context -> PreviewView(context).also(onPreviewView) },
+            modifier = Modifier.fillMaxSize()
+        )
+        DisposableEffect(Unit) {
+            onDispose { onPreviewView(null) }
+        }
 
         SkeletonOverlay(
             pose = state.lastPose,

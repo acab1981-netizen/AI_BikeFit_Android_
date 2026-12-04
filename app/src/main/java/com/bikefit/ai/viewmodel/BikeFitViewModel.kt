@@ -1,6 +1,5 @@
 package com.bikefit.ai.viewmodel
 
-import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.bikefit.ai.camera.PoseAnalyzer
@@ -33,7 +32,6 @@ data class BikeFitUiState(
 )
 
 class BikeFitViewModel(
-    private val savedStateHandle: SavedStateHandle,
     private val profileDao: RiderProfileDao? = null
 ) : ViewModel() {
 
@@ -51,6 +49,8 @@ class BikeFitViewModel(
 
     private var userProfileSet = false
     private var analysisCancelled = false
+    private var lastTiltUpdateMs = 0L
+    private var lastTiltValue = Float.NaN
 
     private val _uiState = MutableStateFlow(BikeFitUiState())
     val uiState: StateFlow<BikeFitUiState> = _uiState
@@ -72,6 +72,12 @@ class BikeFitViewModel(
      * Это второй входной поток (Physical) для объединения с данными камеры (Vision).
      */
     fun calculateTiltFromSensor(tiltDegrees: Float) {
+        // Сенсор приходит ~50 раз/сек — не дёргаем рекомпозицию на каждое событие.
+        val now = System.currentTimeMillis()
+        val changedEnough = kotlin.math.abs(tiltDegrees - lastTiltValue) >= 0.5f
+        if (!changedEnough && now - lastTiltUpdateMs < 100) return
+        lastTiltUpdateMs = now
+        lastTiltValue = tiltDegrees
         _uiState.value = _uiState.value.copy(currentTiltDegrees = tiltDegrees)
     }
 

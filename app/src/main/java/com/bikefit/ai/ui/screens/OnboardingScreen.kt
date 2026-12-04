@@ -102,7 +102,7 @@ fun OnboardingScreen(onComplete: (accepted: Boolean) -> Unit) {
             Text(slide.body, style = MaterialTheme.typography.bodyMedium)
         }
 
-        Spacer(Modifier.weight(1f).height(16.dp))
+        Spacer(Modifier.height(24.dp))
 
         Row(
             modifier = Modifier

@@ -14,7 +14,7 @@ interface RiderProfileDao {
     @Query("SELECT * FROM rider_profiles ORDER BY createdAt DESC")
     fun getAll(): Flow<List<RiderProfileEntity>>
 
-    @Query("SELECT * FROM rider_profiles ORDER BY createdAt DESC LIMIT 1")
+    @Query("SELECT * FROM rider_profiles ORDER BY createdAt DESC, id DESC LIMIT 1")
     suspend fun getLatest(): RiderProfileEntity?
 
     @Query("DELETE FROM rider_profiles")
