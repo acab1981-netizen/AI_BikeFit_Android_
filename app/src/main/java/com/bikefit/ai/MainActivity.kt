@@ -324,7 +324,7 @@ fun InputAndStartScreen(billing: BillingManager, onStart: (RiderBikeProfile) -> 
             onExpandedChange = { expandedFlex = !expandedFlex }
         ) {
             OutlinedTextField(
-                value = flexibility.name,
+                value = flexibilityLabel(flexibility),
                 onValueChange = {},
                 readOnly = true,
                 label = { Text("Гибкость") },
@@ -334,7 +334,7 @@ fun InputAndStartScreen(billing: BillingManager, onStart: (RiderBikeProfile) -> 
             ExposedDropdownMenu(expanded = expandedFlex, onDismissRequest = { expandedFlex = false }) {
                 FlexibilityLevel.entries.forEach { level ->
                     DropdownMenuItem(
-                        text = { Text(level.name) },
+                        text = { Text(flexibilityLabel(level)) },
                         onClick = { flexibility = level; expandedFlex = false }
                     )
                 }
@@ -346,11 +346,7 @@ fun InputAndStartScreen(billing: BillingManager, onStart: (RiderBikeProfile) -> 
             onExpandedChange = { expandedBike = !expandedBike }
         ) {
             OutlinedTextField(
-                value = when (bikeType) {
-                    BikeType.ROAD -> "Шоссе"
-                    BikeType.GRAVEL -> "Гравий"
-                    BikeType.MTB -> "MTB"
-                },
+                value = bikeTypeLabel(bikeType),
                 onValueChange = {},
                 readOnly = true,
                 label = { Text("Тип велосипеда") },
@@ -360,7 +356,7 @@ fun InputAndStartScreen(billing: BillingManager, onStart: (RiderBikeProfile) -> 
             ExposedDropdownMenu(expanded = expandedBike, onDismissRequest = { expandedBike = false }) {
                 BikeType.entries.forEach { type ->
                     DropdownMenuItem(
-                        text = { Text(type.name) },
+                        text = { Text(bikeTypeLabel(type)) },
                         onClick = { bikeType = type; expandedBike = false }
                     )
                 }
@@ -441,6 +437,18 @@ fun InputAndStartScreen(billing: BillingManager, onStart: (RiderBikeProfile) -> 
             )
         }
     }
+}
+
+private fun flexibilityLabel(level: FlexibilityLevel): String = when (level) {
+    FlexibilityLevel.LOW -> "Низкая"
+    FlexibilityLevel.MEDIUM -> "Средняя"
+    FlexibilityLevel.HIGH -> "Высокая"
+}
+
+private fun bikeTypeLabel(type: BikeType): String = when (type) {
+    BikeType.ROAD -> "Шоссе"
+    BikeType.GRAVEL -> "Гравий"
+    BikeType.MTB -> "MTB"
 }
 
 @Composable
