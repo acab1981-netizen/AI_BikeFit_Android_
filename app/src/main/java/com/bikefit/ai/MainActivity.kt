@@ -1,0 +1,634 @@
+package com.bikefit.ai
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.hardware.SensorManager
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelProvider
+import com.bikefit.ai.billing.BillingManager
+import com.bikefit.ai.camera.PoseAnalyzer
+import com.bikefit.ai.data.db.BikeFitDatabase
+import com.bikefit.ai.data.settings.SettingsDataStore
+import com.bikefit.ai.domain.advisor.BikeType
+import com.bikefit.ai.domain.advisor.FitRecommendation
+import com.bikefit.ai.domain.advisor.FlexibilityLevel
+import com.bikefit.ai.domain.advisor.RiderBikeProfile
+import com.bikefit.ai.domain.advisor.Status
+import com.bikefit.ai.sensor.TiltSensor
+import com.bikefit.ai.ui.screens.OnboardingScreen
+import com.bikefit.ai.ui.theme.AI_BikeFit_Theme
+import com.bikefit.ai.viewmodel.BikeFitUiState
+import com.bikefit.ai.viewmodel.BikeFitViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+
+class MainActivity : ComponentActivity() {
+
+    private lateinit var viewModel: BikeFitViewModel
+    private lateinit var previewView: PreviewView
+    private lateinit var tiltSensor: TiltSensor
+    private lateinit var settings: SettingsDataStore
+    private lateinit var billing: BillingManager
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private var cameraProvider: ProcessCameraProvider? = null
+    private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+
+    private val requestCameraPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) startCamera() else viewModel.setErrorMessage("Разрешение на камеру не получено")
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        previewView = PreviewView(this)
+        settings = SettingsDataStore(this)
+        billing = BillingManager()
+
+        viewModel = ViewModelProvider(this, object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
+                return BikeFitViewModel(
+                    SavedStateHandle(),
+                    BikeFitDatabase.get(this@MainActivity).riderProfileDao()
+                ) as T
+            }
+        })[BikeFitViewModel::class.java]
+
+        val sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
+        tiltSensor = TiltSensor(sensorManager) { tilt -> viewModel.calculateTiltFromSensor(tilt) }
+
+        setContent {
+            AI_BikeFit_Theme {
+                AppRoot(
+                    viewModel = viewModel,
+                    settings = settings,
+                    billing = billing,
+                    previewView = previewView,
+                    onOpenCamera = { openCamera() },
+                    onStartMeasurement = { viewModel.startAnalysis() },
+                    onStop = { stopRecording() }
+                )
+            }
+        }
+    }
+
+    /** Переход с формы ввода к камере: сохраняем профиль и включаем сенсор. */
+    private fun openCamera() {
+        tiltSensor.start()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+            == PackageManager.PERMISSION_GRANTED
+        ) {
+            startCamera()
+        } else {
+            requestCameraPermission.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun stopRecording() {
+        viewModel.stopAnalysis()
+        cameraProvider?.unbindAll()
+        cameraProvider = null
+        tiltSensor.stop()
+    }
+
+    private fun startCamera() {
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            try {
+                val provider = future.get()
+                cameraProvider = provider
+
+                val preview = Preview.Builder().build().also { p ->
+                    p.setSurfaceProvider(previewView.surfaceProvider)
+                }
+
+                val imageAnalysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                    .also { analyzer ->
+                        analyzer.setAnalyzer(cameraExecutor, PoseAnalyzer { pose, w, h ->
+                            if (pose != null) viewModel.processPoseForCycleDetection(pose)
+                            viewModel.onPoseDetected(pose, w, h)
+                        })
+                    }
+
+                provider.unbindAll()
+                provider.bindToLifecycle(
+                    this, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageAnalysis
+                )
+            } catch (e: Exception) {
+                viewModel.setErrorMessage("Ошибка запуска камеры: ${e.message}")
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    override fun onPause() {
+        super.onPause()
+        cameraProvider?.unbindAll()
+        cameraProvider = null
+        tiltSensor.stop()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        cameraExecutor.shutdown()
+    }
+}
+
+@Composable
+fun AppRoot(
+    viewModel: BikeFitViewModel,
+    settings: SettingsDataStore,
+    billing: BillingManager,
+    previewView: PreviewView,
+    onOpenCamera: () -> Unit,
+    onStartMeasurement: () -> Boolean,
+    onStop: () -> Unit
+) {
+    val onboardingDone by settings.onboardingCompleted.collectAsState(initial = false)
+
+    if (!onboardingDone) {
+        OnboardingScreen { accepted ->
+            CoroutineScope(Dispatchers.IO).launch { settings.completeOnboarding(accepted) }
+        }
+    } else {
+        MainScreen(
+            viewModel = viewModel,
+            billing = billing,
+            previewView = previewView,
+            onOpenCamera = onOpenCamera,
+            onStartMeasurement = onStartMeasurement,
+            onStop = onStop
+        )
+    }
+}
+
+@Composable
+fun MainScreen(
+    viewModel: BikeFitViewModel,
+    billing: BillingManager,
+    previewView: PreviewView,
+    onOpenCamera: () -> Unit,
+    onStartMeasurement: () -> Boolean,
+    onStop: () -> Unit
+) {
+    val state by viewModel.uiState.collectAsState()
+    var cameraOpen by remember { mutableStateOf(false) }
+
+    val finished = cameraOpen && !state.isRecording && !state.isLoading &&
+        (state.recommendations.isNotEmpty() || state.errorMessage != null)
+
+    LaunchedEffect(finished) {
+        if (finished) {
+            cameraOpen = false
+            onStop()
+        }
+    }
+
+    Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            when {
+                cameraOpen -> CameraAndAnalysisScreen(
+                    state = state,
+                    previewView = previewView,
+                    onStart = onStartMeasurement,
+                    onStop = {
+                        cameraOpen = false
+                        onStop()
+                    }
+                )
+                state.recommendations.isNotEmpty() || state.errorMessage != null -> ReportScreen(
+                    state = state,
+                    onRestart = {
+                        viewModel.resetAnalysis()
+                        cameraOpen = true
+                        onOpenCamera()
+                    }
+                )
+                else -> InputAndStartScreen(
+                    billing = billing,
+                    onStart = { profile ->
+                        viewModel.saveProfile(profile)
+                        cameraOpen = true
+                        onOpenCamera()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun InputAndStartScreen(billing: BillingManager, onStart: (RiderBikeProfile) -> Unit) {
+    var height by remember { mutableStateOf("1780") }
+    var inseam by remember { mutableStateOf("830") }
+    var torso by remember { mutableStateOf("") }
+    var arm by remember { mutableStateOf("") }
+    var crank by remember { mutableStateOf("172.5") }
+    var stack by remember { mutableStateOf("") }
+    var reach by remember { mutableStateOf("") }
+    var stem by remember { mutableStateOf("100") }
+    var stemAngle by remember { mutableStateOf("0") }
+    var spacers by remember { mutableStateOf("20") }
+    var licenseKey by remember { mutableStateOf("") }
+    var premium by remember { mutableStateOf(billing.isPremiumUnlocked()) }
+    var expandedBike by remember { mutableStateOf(false) }
+    var expandedFlex by remember { mutableStateOf(false) }
+    var bikeType by remember { mutableStateOf(BikeType.ROAD) }
+    var flexibility by remember { mutableStateOf(FlexibilityLevel.MEDIUM) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("AI BikeFit Assistant", style = MaterialTheme.typography.headlineMedium)
+        Text(
+            "Введите параметры райдера и велосипеда. Диапазоны проверяются автоматически.",
+            style = MaterialTheme.typography.bodyMedium
+        )
+
+        NumericField(height, { height = it }, "Рост, мм (1400–2100)")
+        NumericField(inseam, { inseam = it }, "Инсим, мм (600–1050)")
+        NumericField(torso, { torso = it }, "Длина торса, мм (опц., 400–700)")
+        NumericField(arm, { arm = it }, "Длина рук, мм (опц., 500–850)")
+
+        ExposedDropdownMenuBox(
+            expanded = expandedFlex,
+            onExpandedChange = { expandedFlex = !expandedFlex }
+        ) {
+            OutlinedTextField(
+                value = flexibility.name,
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Гибкость") },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedFlex) },
+                modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable, true)
+            )
+            ExposedDropdownMenu(expanded = expandedFlex, onDismissRequest = { expandedFlex = false }) {
+                FlexibilityLevel.entries.forEach { level ->
+                    DropdownMenuItem(
+                        text = { Text(level.name) },
+                        onClick = { flexibility = level; expandedFlex = false }
+                    )
+                }
+            }
+        }
+
+        ExposedDropdownMenuBox(
+            expanded = expandedBike,
+            onExpandedChange = { expandedBike = !expandedBike }
+        ) {
+            OutlinedTextField(
+                value = when (bikeType) {
+                    BikeType.ROAD -> "Шоссе"
+                    BikeType.GRAVEL -> "Гравий"
+                    BikeType.MTB -> "MTB"
+                },
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Тип велосипеда") },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedBike) },
+                modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable, true)
+            )
+            ExposedDropdownMenu(expanded = expandedBike, onDismissRequest = { expandedBike = false }) {
+                BikeType.entries.forEach { type ->
+                    DropdownMenuItem(
+                        text = { Text(type.name) },
+                        onClick = { bikeType = type; expandedBike = false }
+                    )
+                }
+            }
+        }
+
+        NumericField(crank, { crank = it }, "Длина шатунов, мм (160–175)")
+        NumericField(stack, { stack = it }, "Stack рамы, мм (опц., 480–640)")
+        NumericField(reach, { reach = it }, "Reach рамы, мм (опц., 350–430)")
+        NumericField(stem, { stem = it }, "Длина выноса, мм (60–140)")
+        NumericField(stemAngle, { stemAngle = it }, "Угол выноса, ° (−17…17)")
+        NumericField(spacers, { spacers = it }, "Кольца под выносом, мм (0–40)")
+
+        validationError?.let { error ->
+            Text(text = error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+
+        Spacer(Modifier.height(4.dp))
+
+        Button(
+            onClick = {
+                val errors = buildList {
+                    checkInt(height, 1400, 2100, "Рост")?.let(::add)
+                    checkInt(inseam, 600, 1050, "Инсим")?.let(::add)
+                    checkOptionalInt(torso, 400, 700, "Торс")?.let(::add)
+                    checkOptionalInt(arm, 500, 850, "Руки")?.let(::add)
+                    checkDouble(crank, 160.0, 175.0, "Шатуны")?.let(::add)
+                    checkOptionalInt(stack, 480, 640, "Stack")?.let(::add)
+                    checkOptionalInt(reach, 350, 430, "Reach")?.let(::add)
+                    checkInt(stem, 60, 140, "Вынос")?.let(::add)
+                    checkInt(stemAngle, -17, 17, "Угол выноса")?.let(::add)
+                    checkInt(spacers, 0, 40, "Кольца")?.let(::add)
+                }
+                if (errors.isEmpty()) {
+                    validationError = null
+                    onStart(
+                        RiderBikeProfile(
+                            heightMm = height.toInt(),
+                            inseamMm = inseam.toInt(),
+                            torsoMm = torso.toIntOrNull(),
+                            armMm = arm.toIntOrNull(),
+                            flexibility = flexibility,
+                            bikeType = bikeType,
+                            crankLengthMm = crank.toDouble(),
+                            frameStackMm = stack.toIntOrNull(),
+                            frameReachMm = reach.toIntOrNull(),
+                            stemLengthMm = stem.toInt(),
+                            stemAngleDeg = stemAngle.toInt(),
+                            spacersHeightMm = spacers.toInt()
+                        )
+                    )
+                } else {
+                    validationError = errors.joinToString("; ")
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Перейти к камере")
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text("Монетизация (заглушка RuStore Pay)", style = MaterialTheme.typography.titleSmall)
+        OutlinedTextField(
+            value = licenseKey,
+            onValueChange = { licenseKey = it },
+            label = { Text("Ключ активации BIKEFIT-XXXX-XXXX") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(onClick = { premium = billing.activateKey(licenseKey) }) {
+                Text("Активировать")
+            }
+            Text(
+                text = if (premium) "Премиум активен" else if (billing.isTrialAvailable()) "Доступен пробный замер" else "Пробный замер использован",
+                modifier = Modifier.align(Alignment.CenterVertically),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
+}
+
+@Composable
+private fun NumericField(value: String, onValueChange: (String) -> Unit, label: String) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true
+    )
+}
+
+private fun checkInt(value: String, min: Int, max: Int, name: String): String? {
+    val number = value.toIntOrNull() ?: return "$name: введите целое число"
+    return if (number in min..max) null else "$name: допустимо $min–$max"
+}
+
+private fun checkOptionalInt(value: String, min: Int, max: Int, name: String): String? {
+    if (value.isBlank()) return null
+    return checkInt(value, min, max, name)
+}
+
+private fun checkDouble(value: String, min: Double, max: Double, name: String): String? {
+    val number = value.toDoubleOrNull() ?: return "$name: введите число"
+    return if (number in min..max) null else "$name: допустимо ${min.toInt()}–${max.toInt()}"
+}
+
+@Composable
+fun CameraAndAnalysisScreen(
+    state: BikeFitUiState,
+    previewView: PreviewView,
+    onStart: () -> Boolean,
+    onStop: () -> Unit
+) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+
+        SkeletonOverlay(
+            pose = state.lastPose,
+            imageWidth = state.imageWidth,
+            imageHeight = state.imageHeight,
+            tiltDegrees = state.currentTiltDegrees,
+            secondsLeft = state.secondsLeft,
+            isRecording = state.isRecording,
+            onStartClick = onStart
+        )
+
+        if (state.isLoading && !state.isRecording) {
+            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+        }
+
+        Button(
+            onClick = onStop,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(16.dp)
+        ) {
+            Text("Завершить")
+        }
+    }
+}
+
+/** Оверлей скелета по разделу 7 ТЗ: только ближняя сторона, масштаб кадра, уровень ±2°. */
+@Composable
+fun SkeletonOverlay(
+    pose: com.bikefit.ai.domain.analysis.FramePose?,
+    imageWidth: Int,
+    imageHeight: Int,
+    tiltDegrees: Float,
+    secondsLeft: Int,
+    isRecording: Boolean,
+    onStartClick: (() -> Boolean)? = null
+) {
+    val isLevelOk = kotlin.math.abs(tiltDegrees) <= 2.0f
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            if (pose != null && imageWidth > 0 && imageHeight > 0) {
+                val scaleX = size.width / imageWidth.toFloat()
+                val scaleY = size.height / imageHeight.toFloat()
+                fun mapPt(p: android.graphics.PointF) = Offset(p.x * scaleX, p.y * scaleY)
+
+                val pts = listOf(pose.wrist, pose.elbow, pose.shoulder, pose.hip, pose.knee, pose.ankle)
+                    .map(::mapPt)
+                for (i in 0 until pts.lastIndex) {
+                    drawLine(Color(0xFF00E676), pts[i], pts[i + 1], strokeWidth = 10f)
+                }
+                pts.forEach { drawCircle(Color.White, radius = 14f, center = it) }
+            }
+        }
+
+        Surface(
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 24.dp),
+            shape = RoundedCornerShape(20.dp),
+            color = if (isLevelOk) Color(0xCC1B5E20) else Color(0xCCB71C1C)
+        ) {
+            Text(
+                text = if (isLevelOk) {
+                    "Уровень OK (${"%.1f".format(tiltDegrees)}°)"
+                } else {
+                    "Выровняйте телефон: ${"%.1f".format(tiltDegrees)}°"
+                },
+                color = Color.White,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+        }
+
+        if (isRecording) {
+            Text(
+                text = "Крутите педали: $secondsLeft сек...",
+                color = Color.White,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 76.dp)
+            )
+        }
+
+        if (onStartClick != null) {
+            Button(
+                onClick = { if (onStartClick()) { /* запущено */ } },
+                enabled = isLevelOk && !isRecording,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 100.dp)
+                    .height(56.dp)
+            ) {
+                Text(if (isRecording) "Идет замер..." else "Начать замер (10 сек)")
+            }
+        }
+    }
+}
+
+@Composable
+fun ReportScreen(state: BikeFitUiState, onRestart: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            "Результаты анализа посадки",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold
+        )
+
+        state.errorMessage?.let { message ->
+            Text(text = message, color = MaterialTheme.colorScheme.error)
+        }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(state.recommendations) { rec -> RecommendationCard(rec) }
+        }
+
+        Button(onClick = onRestart, modifier = Modifier.fillMaxWidth()) {
+            Text("Сделать контрольный замер")
+        }
+    }
+}
+
+@Composable
+fun RecommendationCard(rec: FitRecommendation) {
+    val borderColor = when (rec.status) {
+        Status.OPTIMAL -> Color(0xFF2E7D32)
+        Status.WARNING -> Color(0xFFF9A825)
+        Status.CRITICAL -> Color(0xFFC62828)
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = borderColor.copy(alpha = 0.1f))
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(rec.title, fontWeight = FontWeight.Bold)
+                Text(
+                    "${rec.measuredDeg}° (норма ${rec.targetRange})",
+                    color = borderColor,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Text(rec.advice, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
