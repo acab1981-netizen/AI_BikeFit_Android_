@@ -497,7 +497,7 @@ fun CameraAndAnalysisScreen(
             onClick = onStop,
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(16.dp)
+                .padding(start = 16.dp, bottom = 24.dp)
         ) {
             Text("Завершить")
         }
@@ -566,7 +566,7 @@ fun SkeletonOverlay(
                 enabled = isLevelOk && !isRecording,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 100.dp)
+                    .padding(bottom = 120.dp)
                     .height(56.dp)
             ) {
                 Text(if (isRecording) "Идет замер..." else "Начать замер (10 сек)")
