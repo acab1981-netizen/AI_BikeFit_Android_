@@ -73,4 +73,8 @@ class PoseAnalyzer(
             }
             .addOnCompleteListener { imageProxy.close() }
     }
+
+    fun close() {
+        detector.close()
+    }
 }

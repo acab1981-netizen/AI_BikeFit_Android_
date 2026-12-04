@@ -26,20 +26,27 @@ data class CycleMetrics(
 
 class CycleDetector {
     private val frames = mutableListOf<FramePose>()
+    private val lock = Any()
 
     fun addFrame(pose: FramePose) {
-        frames.add(pose)
+        synchronized(lock) {
+            frames.add(pose)
+            if (frames.size > MAX_FRAMES) frames.removeAt(0)
+        }
     }
 
-    fun clear() = frames.clear()
+    fun clear() = synchronized(lock) { frames.clear() }
 
     fun analyze(): CycleMetrics? {
-        if (frames.size < 30) return null
+        // Снимаем снимок: список может пополняться из потока камеры.
+        val snapshot = synchronized(lock) { frames.toList() }
+        if (snapshot.size < MIN_FRAMES) return null
+
         // Сглаживание Y голеностопа окном 3 кадра
-        val smoothAnkleY = frames.indices.map { i ->
+        val smoothAnkleY = snapshot.indices.map { i ->
             val from = maxOf(0, i - 1)
-            val to = minOf(frames.lastIndex, i + 1)
-            frames.subList(from, to + 1).map { it.ankle.y }.average().toFloat()
+            val to = minOf(snapshot.lastIndex, i + 1)
+            snapshot.subList(from, to + 1).map { it.ankle.y }.average().toFloat()
         }
 
         val bdcIndices = mutableListOf<Int>()
@@ -62,29 +69,34 @@ class CycleDetector {
         if (bdcIndices.isEmpty() || tdcIndices.isEmpty()) return null
 
         val bdcAngles = bdcIndices.map { idx ->
-            val f = frames[idx]
+            val f = snapshot[idx]
             AngleCalculator.calculateAngle(f.hip, f.knee, f.ankle)
         }
         val tdcAngles = tdcIndices.map { idx ->
-            val f = frames[idx]
+            val f = snapshot[idx]
             AngleCalculator.calculateAngle(f.shoulder, f.hip, f.knee)
         }
 
-        val hipYs = frames.map { it.hip.y }
+        val hipYs = snapshot.map { it.hip.y }
         val hipAmp = (hipYs.maxOrNull() ?: 0f) - (hipYs.minOrNull() ?: 0f)
-        val torsoLen = frames.map {
+        val torsoLen = snapshot.map {
             kotlin.math.hypot((it.shoulder.x - it.hip.x).toDouble(), (it.shoulder.y - it.hip.y).toDouble()).toFloat()
         }.average().toFloat().coerceAtLeast(1f)
 
         return CycleMetrics(
             avgKneeBdc = bdcAngles.average().toFloat(),
             avgHipTdc = tdcAngles.average().toFloat(),
-            avgShoulder = frames.map { AngleCalculator.calculateAngle(it.hip, it.shoulder, it.elbow) }.average().toFloat(),
-            avgElbow = frames.map { AngleCalculator.calculateAngle(it.shoulder, it.elbow, it.wrist) }.average().toFloat(),
-            avgTorso = frames.map { AngleCalculator.calculateTorsoAngle(it.hip, it.shoulder) }.average().toFloat(),
+            avgShoulder = snapshot.map { AngleCalculator.calculateAngle(it.hip, it.shoulder, it.elbow) }.average().toFloat(),
+            avgElbow = snapshot.map { AngleCalculator.calculateAngle(it.shoulder, it.elbow, it.wrist) }.average().toFloat(),
+            avgTorso = snapshot.map { AngleCalculator.calculateTorsoAngle(it.hip, it.shoulder) }.average().toFloat(),
             pelvicRockingRatio = hipAmp / torsoLen,
-            bestBdcFrame = frames[bdcIndices[bdcIndices.size / 2]],
-            bestTdcFrame = frames[tdcIndices[tdcIndices.size / 2]]
+            bestBdcFrame = snapshot[bdcIndices[bdcIndices.size / 2]],
+            bestTdcFrame = snapshot[tdcIndices[tdcIndices.size / 2]]
         )
+    }
+
+    private companion object {
+        const val MIN_FRAMES = 30
+        const val MAX_FRAMES = 600
     }
 }

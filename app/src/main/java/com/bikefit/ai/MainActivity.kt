@@ -48,6 +48,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,6 +93,12 @@ class MainActivity : ComponentActivity() {
 
     private var cameraProvider: ProcessCameraProvider? = null
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private var poseAnalyzer: PoseAnalyzer? = null
+
+    // Флаги жизненного цикла: камера должна включаться только на экране замера.
+    private var cameraRequested = false
+    private var paused = false
+    private var cameraStartToken = 0
 
     private val requestCameraPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -136,6 +143,7 @@ class MainActivity : ComponentActivity() {
 
     /** Переход с формы ввода к камере: сохраняем профиль и включаем сенсор. */
     private fun openCamera() {
+        cameraRequested = true
         tiltSensor.start()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             == PackageManager.PERMISSION_GRANTED
@@ -147,15 +155,26 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopRecording() {
+        cameraRequested = false
+        cameraStartToken++ // инвалидируем ещё не завершившийся запуск камеры
         viewModel.stopAnalysis()
-        cameraProvider?.unbindAll()
-        cameraProvider = null
+        releaseCamera()
         tiltSensor.stop()
     }
 
+    private fun releaseCamera() {
+        cameraProvider?.unbindAll()
+        cameraProvider = null
+    }
+
     private fun startCamera() {
+        val token = ++cameraStartToken
+        if (!cameraRequested || isFinishing || isDestroyed) return
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
+            if (token != cameraStartToken || !cameraRequested || isFinishing || isDestroyed) {
+                return@addListener
+            }
             try {
                 val provider = future.get()
                 cameraProvider = provider
@@ -164,15 +183,19 @@ class MainActivity : ComponentActivity() {
                     p.setSurfaceProvider(previewView.surfaceProvider)
                 }
 
+                val analyzer = PoseAnalyzer { pose, w, h ->
+                    // В детектор попадают только кадры активного замера.
+                    if (pose != null && viewModel.uiState.value.isRecording) {
+                        viewModel.processPoseForCycleDetection(pose)
+                    }
+                    viewModel.onPoseDetected(pose, w, h)
+                }
+                poseAnalyzer = analyzer
+
                 val imageAnalysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
-                    .also { analyzer ->
-                        analyzer.setAnalyzer(cameraExecutor, PoseAnalyzer { pose, w, h ->
-                            if (pose != null) viewModel.processPoseForCycleDetection(pose)
-                            viewModel.onPoseDetected(pose, w, h)
-                        })
-                    }
+                    .also { it.setAnalyzer(cameraExecutor, analyzer) }
 
                 provider.unbindAll()
                 provider.bindToLifecycle(
@@ -180,19 +203,37 @@ class MainActivity : ComponentActivity() {
                 )
             } catch (e: Exception) {
                 viewModel.setErrorMessage("Ошибка запуска камеры: ${e.message}")
+                cameraRequested = false
             }
         }, ContextCompat.getMainExecutor(this))
     }
 
     override fun onPause() {
         super.onPause()
-        cameraProvider?.unbindAll()
-        cameraProvider = null
+        paused = true
+        releaseCamera()
         tiltSensor.stop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (paused && cameraRequested && !isFinishing &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+            == PackageManager.PERMISSION_GRANTED
+        ) {
+            tiltSensor.start()
+            startCamera()
+        }
+        paused = false
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        cameraStartToken++
+        releaseCamera()
+        poseAnalyzer?.close()
+        poseAnalyzer = null
+        tiltSensor.stop()
         cameraExecutor.shutdown()
     }
 }
@@ -208,10 +249,11 @@ fun AppRoot(
     onStop: () -> Unit
 ) {
     val onboardingDone by settings.onboardingCompleted.collectAsState(initial = false)
+    val scope = rememberCoroutineScope()
 
     if (!onboardingDone) {
         OnboardingScreen { accepted ->
-            CoroutineScope(Dispatchers.IO).launch { settings.completeOnboarding(accepted) }
+            scope.launch(Dispatchers.IO) { settings.completeOnboarding(accepted) }
         }
     } else {
         MainScreen(

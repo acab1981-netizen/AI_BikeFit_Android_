@@ -39,13 +39,18 @@ class BikeFitViewModel(
 
     init {
         viewModelScope.launch {
-            profileDao?.getLatest()?.let { currentProfile = it.toProfile() }
+            val loaded = profileDao?.getLatest()
+            // Не перезаписываем профиль, который пользователь уже сохранил в этой сессии.
+            if (loaded != null && !userProfileSet) currentProfile = loaded.toProfile()
         }
     }
 
     // Инициализация профиля пользователя и рамы из Room (или заглушка, если не настроен Room)
     // В продакшене сюда будет репозиторий данных.
-    var currentProfile: RiderBikeProfile = buildDefaultProfile() 
+    var currentProfile: RiderBikeProfile = buildDefaultProfile()
+
+    private var userProfileSet = false
+    private var analysisCancelled = false
 
     private val _uiState = MutableStateFlow(BikeFitUiState())
     val uiState: StateFlow<BikeFitUiState> = _uiState
@@ -75,10 +80,12 @@ class BikeFitViewModel(
     }
 
     fun stopAnalysis() {
+        analysisCancelled = true
         _uiState.value = _uiState.value.copy(isRecording = false, isLoading = false)
     }
 
     fun resetAnalysis() {
+        analysisCancelled = false
         cycleDetector.clear()
         currentPose = null
         _uiState.value = BikeFitUiState()
@@ -89,6 +96,7 @@ class BikeFitViewModel(
     fun startAnalysis(): Boolean {
         if (_uiState.value.isRecording || !isLevelOk()) return false
 
+        analysisCancelled = false
         cycleDetector.clear()
         currentPose = null
 
@@ -104,11 +112,15 @@ class BikeFitViewModel(
         // Здесь должен быть запущен обратный отсчет (Таймер)
         viewModelScope.launch {
             var count = 10
-            while (count > 0 && _uiState.value.isRecording) {
+            while (count > 0 && _uiState.value.isRecording && !analysisCancelled) {
                 kotlinx.coroutines.delay(1000) // Имитация ожидания одного секунды для обновления таймера
+                if (analysisCancelled) return@launch
                 _uiState.value = _uiState.value.copy(secondsLeft = count - 1)
                 count--
             }
+
+            // Пользователь нажал «Завершить» — не считаем метрики по неполным данным.
+            if (analysisCancelled) return@launch
 
             if (count == 0) {
                 // 2. По окончании замера: Запускаем расчет биомеханики
@@ -152,12 +164,9 @@ class BikeFitViewModel(
         // Обновляем детектор кадра
         cycleDetector.addFrame(pose ?: return)
         
-        // В идеале, здесь должна быть логика периодической проверки: 
-        // например, если прошло N кадров или пользователь остановился.
-        // Для простоты пока просто обновляем UI с последним положением.
-        _uiState.value = _uiState.value.copy(lastPose = pose)
+        // UI-состояние позы обновляет onPoseDetected — здесь только накапливаем кадры.
 
-        // NOTE: Здесь может быть добавлена логика периодического обновления "прогресса" 
+        // NOTE: Здесь может быть добавлена логика периодического обновления "прогресса"
         // или предварительная валидация данных, но пока оставим это на финальный этап.
     }
 
@@ -165,6 +174,7 @@ class BikeFitViewModel(
      * Метод для загрузки и сохранения профиля пользователя из Room (заглушка).
      */
     fun saveProfile(profile: RiderBikeProfile) {
+        userProfileSet = true
         currentProfile = profile
         viewModelScope.launch {
             profileDao?.insert(profile.toEntity())
