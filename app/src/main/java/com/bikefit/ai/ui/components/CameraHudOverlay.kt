@@ -226,7 +226,7 @@ fun CameraHudOverlay(
                             )
                         }
                     }
-                    if (currentStep == 1 && !CameraAngle.isSide(state.selectedAngle)) {
+                    if (currentStep == 1 && !state.capturedAngles.any { angle -> CameraAngle.isSide(angle) }) {
                         Text(
                             text = "Встаньте любым удобным боком к камере — трекер сам определит сторону",
                             style = MaterialTheme.typography.labelSmall
