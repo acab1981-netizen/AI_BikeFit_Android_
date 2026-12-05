@@ -1,6 +1,7 @@
 package com.bikefit.ai.domain.analysis
 
 import android.graphics.PointF
+import com.bikefit.ai.domain.analysis.CameraAngle
 
 enum class TrackerState {
     ACQUISITION,
@@ -27,7 +28,9 @@ data class TrackedSidePose(
     val state: TrackerState,
     val isLocked: Boolean = state == TrackerState.LOCKED,
     val isGraceFrame: Boolean = false,
-    val timestampMs: Long = frame.timestampMs
+    val timestampMs: Long = frame.timestampMs,
+    val cameraAngle: CameraAngle = CameraAngle.RIGHT_SIDE,
+    val frontRearFrame: FrontRearPose? = null
 ) {
     // Delegated getters for UI/drawing convenience
     val shoulder: PointF? get() = frame.shoulder

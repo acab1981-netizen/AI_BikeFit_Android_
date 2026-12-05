@@ -1,4 +1,4 @@
-package com.bikefit.ai
+﻿package com.bikefit.ai
 
 import android.graphics.PointF
 import com.bikefit.ai.domain.advisor.BikeFitAdvisor
@@ -56,6 +56,7 @@ class BikeFitFullTest {
         assertEquals(TrackerState.ACQUISITION, result.getCurrentState())
         assertFalse(result.isLocked)
     }
+
 
     @Test
     fun testAcquisition_SuccessAndLock() {
@@ -343,13 +344,13 @@ class BikeFitFullTest {
      */
     private fun createCyclistPose(frame: Int): FramePose {
         val movement = frame * 18f // движение колена/лодыжки для захвата
-        val shoulder = mockPoint(400f, 220f)
-        val hip = mockPoint(380f, 400f)
-        val knee = mockPoint(500f, 500f + movement * 0.2f)
-        val ankle = mockPoint(430f + movement, 660f)
-        val elbow = mockPoint(460f, 300f)
-        val wrist = mockPoint(520f, 280f)
-        val head = mockPoint(410f, 120f) // NOSE/ухо: выше плеча
+        val shoulder = mockPoint(400f, 150f)
+        val hip = mockPoint(380f, 350f)
+        val knee = mockPoint(500f, 500f + movement * 0.15f)
+        val ankle = mockPoint(430f + movement, 700f - movement * 0.6f)
+        val elbow = mockPoint(460f, 240f)
+        val wrist = mockPoint(520f, 220f)
+        val head = mockPoint(410f, 60f) // NOSE/ухо: выше плеча
 
         return FramePose(
             timestampMs = frame.toLong(),
@@ -595,5 +596,178 @@ class BikeFitFullTest {
         )
     }
 
+    @Test
+    fun testHandlebarFalseCaptureRejected() {
+        engine.reset()
+        // Маленький "силуэт" руля (0.38 высоты), без парного таза (coreTorsoCount=2),
+        // мелкая дрожь лодыжки ±1% от торса -> не должно быть LOCKED.
+        val torso = 120f
+        repeat(8) { i ->
+            val jitter = if (i % 2 == 0) torso * 0.01f else -torso * 0.01f
+            val frame = FramePose(
+                timestampMs = (i + 1).toLong(),
+                shoulder = mockPoint(300f, 300f),
+                elbow = mockPoint(340f, 360f),
+                wrist = mockPoint(360f, 420f),
+                hip = mockPoint(320f, 420f),
+                knee = mockPoint(330f, 560f),
+                ankle = mockPoint(340f, 680f + jitter), // silhouette 380px = 0.38 of 1000
+                head = mockPoint(305f, 260f)
+            )
+            val result = engine.process(
+                frame = frame,
+                confidence = validConfidence,
+                timestampMs = (i + 1).toLong(),
+                imageHeight = 1000,
+                cameraAngle = CameraAngle.RIGHT_SIDE,
+                coreTorsoCount = 2
+            )
+            assertNotEquals("Handlebar-like frame must not lock", TrackerState.LOCKED, result.getCurrentState())
+            assertFalse(result.isLocked)
+        }
+    }
+
+    @Test
+    fun testFrontAngleLocksWithBothLegs() {
+        engine.reset()
+        var last: com.bikefit.ai.domain.analysis.TrackedSidePose? = null
+        repeat(6) { i ->
+            val frame = createFrontRearPose(
+                timestampMs = (i + 1) * 100L,
+                shoulderY = 180f,
+                hipY = 380f,
+                kneeY = 560f,
+                ankleY = 760f + i * 4f, // vertical range >= 8% torso
+                ankleSpread = 90f,
+                kneeAngleDeg = 176f
+            )
+            last = engine.processFrontRear(
+                frame = frame,
+                confidence = frontRearConfidence(nose = 0.95f, ear = 0.1f),
+                timestampMs = (i + 1) * 100L,
+                imageHeight = 1000,
+                cameraAngle = CameraAngle.FRONT
+            )
+        }
+        assertNotNull(last)
+        assertEquals(TrackerState.LOCKED, last!!.getCurrentState())
+        assertTrue(last.isLocked)
+        assertNotNull(last.frontRearFrame)
+        assertNotNull(last.frontRearFrame!!.leftKnee)
+        assertNotNull(last.frontRearFrame!!.rightKnee)
+    }
+
+    @Test
+    fun testRearAngleLocksWithoutNose() {
+        engine.reset()
+        var last: com.bikefit.ai.domain.analysis.TrackedSidePose? = null
+        repeat(6) { i ->
+            val frame = createFrontRearPose(
+                timestampMs = (i + 1) * 100L,
+                shoulderY = 180f,
+                hipY = 380f,
+                kneeY = 560f,
+                ankleY = 760f + i * 4f,
+                ankleSpread = 90f,
+                kneeAngleDeg = 175f
+            )
+            last = engine.processFrontRear(
+                frame = frame,
+                confidence = frontRearConfidence(nose = 0.0f, ear = 0.2f),
+                timestampMs = (i + 1) * 100L,
+                imageHeight = 1000,
+                cameraAngle = CameraAngle.REAR
+            )
+        }
+        assertNotNull(last)
+        assertEquals(TrackerState.LOCKED, last!!.getCurrentState())
+        assertTrue(last.isLocked)
+        assertNotNull(last.frontRearFrame)
+    }
+
+    @Test
+    fun testSideNormalPedalingNoRegression() {
+        engine.reset()
+        var last = engine.process(createCyclistPose(frame = 0), validConfidence, 1L, 1000, CameraAngle.RIGHT_SIDE)
+        last = engine.process(createCyclistPose(frame = 1), validConfidence, 2L, 1000, CameraAngle.RIGHT_SIDE)
+        last = engine.process(createCyclistPose(frame = 2), validConfidence, 3L, 1000, CameraAngle.RIGHT_SIDE)
+        last = engine.process(createCyclistPose(frame = 3), validConfidence, 4L, 1000, CameraAngle.RIGHT_SIDE)
+        last = engine.process(createCyclistPose(frame = 4), validConfidence, 5L, 1000, CameraAngle.RIGHT_SIDE)
+        assertEquals(TrackerState.LOCKED, last.getCurrentState())
+        assertTrue(last.isLocked)
+
+        val detector = CycleDetector()
+        repeat(121) { i ->
+            val ts = i * 25L
+            detector.addFrame(kopsFrame(ts, shinDx = -52f))
+        }
+        val metrics = detector.analyze()
+        assertNotNull(metrics)
+        assertTrue((metrics?.avgKneeBdc ?: 0f) > 100f)
+        assertNotNull(metrics?.kopsOffsetRatio)
+    }
+
+    private fun frontRearConfidence(nose: Float, ear: Float): PoseTrackerEngine.FrontRearConfidence {
+        return PoseTrackerEngine.FrontRearConfidence(
+            leftShoulder = 0.95f,
+            rightShoulder = 0.95f,
+            leftHip = 0.95f,
+            rightHip = 0.95f,
+            leftKnee = 0.95f,
+            rightKnee = 0.95f,
+            leftAnkle = 0.95f,
+            rightAnkle = 0.95f,
+            nose = nose,
+            ear = ear,
+            headY = 60f
+        )
+    }
+
+    private fun createFrontRearPose(
+        timestampMs: Long,
+        shoulderY: Float,
+        hipY: Float,
+        kneeY: Float,
+        ankleY: Float,
+        ankleSpread: Float,
+        kneeAngleDeg: Float
+    ): com.bikefit.ai.domain.analysis.FrontRearPose {
+        val centerX = 360f
+        val shoulderHalf = 110f
+        val hipHalf = 90f
+        val leftShoulder = mockPoint(centerX - shoulderHalf, shoulderY)
+        val rightShoulder = mockPoint(centerX + shoulderHalf, shoulderY)
+        val leftHip = mockPoint(centerX - hipHalf, hipY)
+        val rightHip = mockPoint(centerX + hipHalf, hipY)
+        // For a near-straight leg in front view, knee is slightly inward and above ankle.
+        val kneeInset = 8f
+        val leftKnee = mockPoint(centerX - hipHalf + kneeInset, kneeY)
+        val rightKnee = mockPoint(centerX + hipHalf - kneeInset, kneeY)
+        val leftAnkle = mockPoint(centerX - ankleSpread, ankleY)
+        val rightAnkle = mockPoint(centerX + ankleSpread, ankleY)
+        return com.bikefit.ai.domain.analysis.FrontRearPose(
+            timestampMs = timestampMs,
+            leftShoulder = leftShoulder,
+            rightShoulder = rightShoulder,
+            leftHip = leftHip,
+            rightHip = rightHip,
+            leftKnee = leftKnee,
+            rightKnee = rightKnee,
+            leftAnkle = leftAnkle,
+            rightAnkle = rightAnkle,
+            leftHeel = null,
+            rightHeel = null
+        )
+    }
+
     private var initialSetupCounter = 0
 }
+
+
+
+
+
+
+
+
+

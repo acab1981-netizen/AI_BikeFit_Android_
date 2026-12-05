@@ -1,31 +1,21 @@
-package com.bikefit.ai.camera
+﻿package com.bikefit.ai.camera
 
 import android.graphics.PointF
 import com.bikefit.ai.domain.analysis.AnglePose
 import com.bikefit.ai.domain.analysis.CameraAngle
 import com.bikefit.ai.domain.analysis.FramePose
 import com.bikefit.ai.domain.analysis.FrontRearPose
+import com.bikefit.ai.domain.analysis.PoseTrackerEngine
 import com.google.mlkit.vision.pose.Pose
 import com.google.mlkit.vision.pose.PoseLandmark
 import kotlin.math.abs
 import kotlin.math.hypot
 
-/**
- * Извлекает точки позы под конкретный ракурс съёмки.
- * Сторона выбирается явно — больше не опираемся на likelihood/Z «по умолчанию».
- *
- * Жёсткая валидация: высокая достоверность опорных точек, наличие головы
- * и геометрический фильтр (отсекает кисти, руку и «фантомные» силуэты).
- * Дополнительно отсекается кадр, где видна противоположная сторона тела:
- * рисовать перекрытые рамой суставы бессмысленно — нужно переключить чип.
- */
 class PoseLandmarkExtractor(
     angle: CameraAngle,
-    /** Порог достоверности точек. Для сжатого видео используем 0.60f. */
     private val minLandmarkLikelihood: Float = MIN_LANDMARK_LIKELIHOOD
 ) {
 
-    /** Смена ракурса без пересоздания камеры и закрытия ML Kit-детекторов. */
     @Volatile
     private var selectedAngle: CameraAngle = angle
     @Volatile
@@ -40,7 +30,11 @@ class PoseLandmarkExtractor(
         val wrongSideHint: String? = null
     )
 
-    /** Обратная совместимость: обычный вызов возвращает только позу. */
+    data class FrontRearExtraction(
+        val frame: FrontRearPose,
+        val confidence: PoseTrackerEngine.FrontRearConfidence
+    )
+
     fun extract(
         pose: Pose,
         timestampMs: Long,
@@ -48,11 +42,6 @@ class PoseLandmarkExtractor(
         imageHeight: Int = 0
     ): AnglePose? = extractWithHint(pose, timestampMs, imageWidth, imageHeight).pose
 
-    /**
-     * Извлечение с подсказкой о неверно выбранной стороне.
-     * Если виден левый бок при выбранном «Право» (или наоборот), кадр
-     * считаем невалидным и возвращаем понятную подсказку для UI.
-     */
     fun extractWithHint(
         pose: Pose,
         timestampMs: Long,
@@ -74,14 +63,70 @@ class PoseLandmarkExtractor(
         return ExtractionResult(extracted, null)
     }
 
-    /**
-     * Строгий признак человека в полный рост для предварительного фильтра:
-     * голова + обе ноги одновременно с высокой достоверностью.
-     * Используется, когда object detection не смог подтвердить класс PERSON.
-     */
     fun hasFullBodyPerson(pose: Pose): Boolean = FULL_BODY_LANDMARKS.all { index ->
         val landmark = pose.getPoseLandmark(index) ?: return false
         landmark.inFrameLikelihood > FULL_BODY_MIN_LIKELIHOOD
+    }
+
+    fun extractFrontRearWithConfidence(pose: Pose, timestampMs: Long): FrontRearExtraction? {
+        val leftShoulderLm = pose.getPoseLandmark(PoseLandmark.LEFT_SHOULDER)
+        val rightShoulderLm = pose.getPoseLandmark(PoseLandmark.RIGHT_SHOULDER)
+        val leftHipLm = pose.getPoseLandmark(PoseLandmark.LEFT_HIP)
+        val rightHipLm = pose.getPoseLandmark(PoseLandmark.RIGHT_HIP)
+        val leftKneeLm = pose.getPoseLandmark(PoseLandmark.LEFT_KNEE)
+        val rightKneeLm = pose.getPoseLandmark(PoseLandmark.RIGHT_KNEE)
+        val leftAnkleLm = pose.getPoseLandmark(PoseLandmark.LEFT_ANKLE)
+        val rightAnkleLm = pose.getPoseLandmark(PoseLandmark.RIGHT_ANKLE)
+
+        val leftHip = leftHipLm?.position?.takeIfFinite() ?: return null
+        val rightHip = rightHipLm?.position?.takeIfFinite() ?: return null
+        val leftAnkle = leftAnkleLm?.position?.takeIfFinite() ?: return null
+        val rightAnkle = rightAnkleLm?.position?.takeIfFinite() ?: return null
+
+        val leftShoulder = leftShoulderLm?.position?.takeIfFinite()
+        val rightShoulder = rightShoulderLm?.position?.takeIfFinite()
+        val leftKnee = leftKneeLm?.position?.takeIfFinite()
+        val rightKnee = rightKneeLm?.position?.takeIfFinite()
+
+        val noseLm = pose.getPoseLandmark(PoseLandmark.NOSE)
+        val leftEarLm = pose.getPoseLandmark(PoseLandmark.LEFT_EAR)
+        val rightEarLm = pose.getPoseLandmark(PoseLandmark.RIGHT_EAR)
+        val bestEar = listOfNotNull(leftEarLm, rightEarLm).maxByOrNull { it.inFrameLikelihood }
+        val headLm = listOfNotNull(noseLm, bestEar).maxByOrNull { it.inFrameLikelihood }
+
+        // FRONT requires head visible; REAR does not.
+        if (selectedAngle == CameraAngle.FRONT) {
+            val headOk = (headLm?.inFrameLikelihood ?: 0f) >= HEAD_LIKELIHOOD
+            if (!headOk) return null
+        }
+
+        val frame = FrontRearPose(
+            timestampMs = timestampMs,
+            leftShoulder = leftShoulder,
+            rightShoulder = rightShoulder,
+            leftHip = leftHip,
+            rightHip = rightHip,
+            leftKnee = leftKnee,
+            rightKnee = rightKnee,
+            leftAnkle = leftAnkle,
+            rightAnkle = rightAnkle,
+            leftHeel = pose.getPoseLandmark(PoseLandmark.LEFT_HEEL)?.position?.takeIfFinite(),
+            rightHeel = pose.getPoseLandmark(PoseLandmark.RIGHT_HEEL)?.position?.takeIfFinite()
+        )
+        val confidence = PoseTrackerEngine.FrontRearConfidence(
+            leftShoulder = leftShoulderLm?.inFrameLikelihood ?: 0f,
+            rightShoulder = rightShoulderLm?.inFrameLikelihood ?: 0f,
+            leftHip = leftHipLm.inFrameLikelihood,
+            rightHip = rightHipLm.inFrameLikelihood,
+            leftKnee = leftKneeLm?.inFrameLikelihood ?: 0f,
+            rightKnee = rightKneeLm?.inFrameLikelihood ?: 0f,
+            leftAnkle = leftAnkleLm.inFrameLikelihood,
+            rightAnkle = rightAnkleLm.inFrameLikelihood,
+            nose = noseLm?.inFrameLikelihood ?: 0f,
+            ear = bestEar?.inFrameLikelihood ?: 0f,
+            headY = headLm?.position?.takeIfFinite()?.y
+        )
+        return FrontRearExtraction(frame, confidence)
     }
 
     private fun point(pose: Pose, landmark: Int): PointF? {
@@ -91,7 +136,6 @@ class PoseLandmarkExtractor(
         return if (p.x.isNaN() || p.y.isNaN()) null else p
     }
 
-    /** Голова обязательна: нос ИЛИ любое ухо с уверенностью выше порога. */
     private fun hasHead(pose: Pose): Boolean {
         val threshold = minOf(HEAD_LIKELIHOOD, minLandmarkLikelihood)
         val nose = pose.getPoseLandmark(PoseLandmark.NOSE)?.inFrameLikelihood ?: 0f
@@ -100,11 +144,6 @@ class PoseLandmarkExtractor(
         return nose >= threshold || leftEar >= threshold || rightEar >= threshold
     }
 
-    /**
-     * Меньшее значение z означает более дальнюю сторону (по условию задачи).
-     * Подсказку выдаём только когда глубина И достоверность одновременно
-     * указывают на противоположный бок — единичный шум так не пройдёт.
-     */
     private fun wrongSideHint(pose: Pose): String? {
         val leftHip = pose.getPoseLandmark(PoseLandmark.LEFT_HIP) ?: return null
         val rightHip = pose.getPoseLandmark(PoseLandmark.RIGHT_HIP) ?: return null
@@ -117,12 +156,12 @@ class PoseLandmarkExtractor(
             leftZ < rightZ - SIDE_DEPTH_MARGIN &&
                 leftConfidence > rightConfidence &&
                 selectedAngle == CameraAngle.RIGHT_SIDE ->
-                "В кадре левый бок — переключитесь на «2. Лево»"
+                "В кадре левая сторона — поверните велосипед правой стороной (Д-2)."
 
             rightZ < leftZ - SIDE_DEPTH_MARGIN &&
                 rightConfidence > leftConfidence &&
                 selectedAngle == CameraAngle.LEFT_SIDE ->
-                "В кадре правый бок — переключитесь на «1. Право»"
+                "В кадре правая сторона — поверните велосипед левой стороной (Д-1)."
 
             else -> null
         }
@@ -176,7 +215,7 @@ class PoseLandmarkExtractor(
     }
 
     private fun extractFrontRear(pose: Pose, timestampMs: Long, width: Int, height: Int): FrontRearPose? {
-        if (!hasHead(pose)) return null
+        if (selectedAngle == CameraAngle.FRONT && !hasHead(pose)) return null
         val leftHip = point(pose, PoseLandmark.LEFT_HIP) ?: return null
         val rightHip = point(pose, PoseLandmark.RIGHT_HIP) ?: return null
         val leftAnkle = point(pose, PoseLandmark.LEFT_ANKLE) ?: return null
@@ -188,7 +227,6 @@ class PoseLandmarkExtractor(
             rightShoulder = point(pose, PoseLandmark.RIGHT_SHOULDER),
             leftHip = leftHip,
             rightHip = rightHip,
-            // Сзади колени часто перекрыты — не требуем их видимости.
             leftKnee = point(pose, PoseLandmark.LEFT_KNEE),
             rightKnee = point(pose, PoseLandmark.RIGHT_KNEE),
             leftAnkle = leftAnkle,
@@ -198,7 +236,6 @@ class PoseLandmarkExtractor(
         )
     }
 
-    /** Боковой ракурс: строгая иерархия сверху вниз + масштаб всего силуэта. */
     private fun isValidSideGeometry(
         shoulder: PointF, hip: PointF, knee: PointF, ankle: PointF, imageHeight: Int
     ): Boolean {
@@ -212,7 +249,6 @@ class PoseLandmarkExtractor(
             hypot(hip.x - knee.x, hip.y - knee.y) >= h * MIN_LIMB_RATIO
     }
 
-    /** Фронт/спина: нога занимает заметную высоту кадра, таз — заметную ширину. */
     private fun isValidFrontRearGeometry(
         leftHip: PointF, rightHip: PointF, leftAnkle: PointF, imageWidth: Int, imageHeight: Int
     ): Boolean {
@@ -239,3 +275,5 @@ class PoseLandmarkExtractor(
         private const val MIN_PELVIS_WIDTH_RATIO = 0.05f
     }
 }
+
+private fun PointF.takeIfFinite(): PointF? = if (x.isFinite() && y.isFinite()) this else null

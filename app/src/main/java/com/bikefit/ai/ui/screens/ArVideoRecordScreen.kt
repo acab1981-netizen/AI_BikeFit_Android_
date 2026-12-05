@@ -1,4 +1,4 @@
-package com.bikefit.ai.ui.screens
+﻿package com.bikefit.ai.ui.screens
 
 import android.Manifest
 import android.content.Intent
@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.bikefit.ai.camera.ArVideoRecorder
+import com.bikefit.ai.domain.analysis.CameraAngle
 import com.bikefit.ai.sensor.TiltSensor
 import com.bikefit.ai.ui.components.KeepScreenOn
 import com.bikefit.ai.voice.VoiceAssistant
@@ -81,6 +82,7 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
     }
     LaunchedEffect(Unit) {
         if (!permissionsGranted) permissionLauncher.launch(requiredPermissions)
+        recorder.resetTracking()
     }
 
     var tiltDegrees by remember { mutableStateOf(0f) }
@@ -99,6 +101,7 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
     var showSaved by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var countdownJob by remember { mutableStateOf<Job?>(null) }
+    var selectedAngle by remember { mutableStateOf(CameraAngle.RIGHT_SIDE) }
 
     DisposableEffect(recorder) {
         recorder.onError = { message -> errorMessage = message }
@@ -140,7 +143,6 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Top bar: level indicator and REC timer never overlap.
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -203,8 +205,20 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Delay selector is hidden during countdown/recording.
                     if (!isRecording && countdown == 0) {
+                        Text("Ракурс", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(CameraAngle.RIGHT_SIDE, CameraAngle.FRONT, CameraAngle.REAR).forEach { angle ->
+                                FilterChip(
+                                    selected = selectedAngle == angle,
+                                    onClick = {
+                                        selectedAngle = angle
+                                        recorder.setAngle(angle)
+                                    },
+                                    label = { Text(angle.label) }
+                                )
+                            }
+                        }
                         Text("Задержка старта", color = Color.White, style = MaterialTheme.typography.labelLarge)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(0, 5, 10, 15).forEach { seconds ->
@@ -224,10 +238,10 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
                             label = { Text("Углы") }
                         )
                         OutlinedButton(
-                            onClick = { /* reset handled by recorder state via cycle detector in future */ },
+                            onClick = { recorder.resetTracking() },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            Text("Сброс ▲/▼", style = MaterialTheme.typography.labelSmall)
+                            Text("Сброс", style = MaterialTheme.typography.labelSmall)
                         }
                     }
 
@@ -247,6 +261,7 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
                             } else {
                                 errorMessage = null
                                 countdownJob = scope.launch {
+                                    recorder.resetTracking()
                                     voice.speakPreparation()
                                     if (prepSeconds > 0) {
                                         for (left in prepSeconds downTo 1) {

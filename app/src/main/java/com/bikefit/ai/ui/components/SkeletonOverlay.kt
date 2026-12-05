@@ -1,4 +1,4 @@
-package com.bikefit.ai.ui.components
+﻿package com.bikefit.ai.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
@@ -22,13 +22,9 @@ import androidx.compose.ui.unit.dp
 import com.bikefit.ai.domain.analysis.FrontRearPose
 import com.bikefit.ai.domain.analysis.LiveAngleStats
 import com.bikefit.ai.domain.analysis.TrackedSidePose
+import com.bikefit.ai.domain.analysis.TrackerState
 import com.bikefit.ai.domain.math.AngleCalculator
 
-/**
- * Оверлей скелета: пунктирный ghost-контур до захвата позы,
- * неоново-зелёный скелет ближней стороны только при isLocked,
- * двухсторонний скелет для фронтального/заднего ракурса и угловые бейджи.
- */
 @Composable
 fun SkeletonOverlay(
     frontRearPose: FrontRearPose? = null,
@@ -43,9 +39,12 @@ fun SkeletonOverlay(
     liveAngleStats: LiveAngleStats? = null,
     showAngles: Boolean = false
 ) {
-    val sideLocked = isSideAngle && trackedPose != null && trackedPose.isLocked
-    val frontRearValid = !isSideAngle && frontRearPose != null
-    val personInFrame = sideLocked || frontRearValid
+    val trackerState = trackedPose?.state
+    val sideAvailable = isSideAngle && trackedPose?.frame != null && trackerState != TrackerState.LOST
+    val sideLocked = sideAvailable && trackerState == TrackerState.LOCKED
+    val frontRearAvailable = !isSideAngle && frontRearPose != null && trackerState != TrackerState.LOST
+    val frontRearLocked = frontRearAvailable && trackerState == TrackerState.LOCKED
+    val personInFrame = sideAvailable || frontRearAvailable
     Box(modifier = Modifier.fillMaxSize()) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             if (!personInFrame) {
@@ -100,20 +99,23 @@ fun SkeletonOverlay(
                 offsetY + p.y / imageHeight * scaledHeight
             )
 
-            // Боковой режим: рисуем скелет только когда трекер захватил человека (isLocked).
-            if (sideLocked) {
-                val p = trackedPose!!.frame
+            // Side skeleton: show in ACQUISITION (dim) and LOCKED (bright).
+            if (sideAvailable) {
+                val p = trackedPose!!.frame!!
+                val alpha = if (sideLocked) 1f else 0.45f
+                val lineColor = Color(0xFF00E676).copy(alpha = alpha)
+                val jointColor = Color.White.copy(alpha = if (sideLocked) 1f else 0.55f)
                 val armChain = listOf(p.wrist, p.elbow, p.shoulder).map(::mapPt)
                 val bodyChain = listOf(p.shoulder, p.hip, p.knee, p.ankle).map(::mapPt)
                 for (chain in listOf(armChain, bodyChain)) {
                     for (i in 0 until chain.lastIndex) {
-                        drawLine(Color(0xFF00E676), chain[i], chain[i + 1], strokeWidth = 10f)
+                        drawLine(lineColor, chain[i], chain[i + 1], strokeWidth = if (sideLocked) 10f else 7f)
                     }
                 }
-                armChain.forEach { drawCircle(Color.White, radius = 14f, center = it) }
-                bodyChain.drop(1).forEach { drawCircle(Color.White, radius = 14f, center = it) }
+                armChain.forEach { drawCircle(jointColor, radius = if (sideLocked) 14f else 10f, center = it) }
+                bodyChain.drop(1).forEach { drawCircle(jointColor, radius = if (sideLocked) 14f else 10f, center = it) }
 
-                if (showAngles) {
+                if (showAngles && sideLocked) {
                     val stats = liveAngleStats
                     val kneeCurrent = AngleCalculator.calculateAngle(p.hip, p.knee, p.ankle)
                     val hipCurrent = AngleCalculator.calculateAngle(p.shoulder, p.hip, p.knee)
@@ -125,7 +127,6 @@ fun SkeletonOverlay(
                     val baseOffset = 40f * density
 
                     fun drawBadge(anchor: Offset, a: Offset, b: Offset, c: Offset, current: Float, maxV: Float?, minV: Float?) {
-                        // Биссектриса угла сустава, направленная наружу от сгиба.
                         val ba = Offset(a.x - b.x, a.y - b.y)
                         val bc = Offset(c.x - b.x, c.y - b.y)
                         val baLen = kotlin.math.sqrt(ba.x * ba.x + ba.y * ba.y).coerceAtLeast(1f)
@@ -151,7 +152,6 @@ fun SkeletonOverlay(
                         } while (tries < 6)
                         placed.add(rect)
 
-                        // Выноска до сустава.
                         drawLine(
                             color = Color(0xCCFFFFFF),
                             start = anchor,
@@ -209,9 +209,12 @@ fun SkeletonOverlay(
                 }
             }
 
-            // Фронт/тыл: сохраняем текущую проверку валидности (двусторонняя поза присутствует).
-            if (frontRearValid) {
+            // FRONT/REAR: draw both legs and pelvis/shoulder lines; dim in ACQUISITION.
+            if (frontRearAvailable) {
                 val fr = frontRearPose!!
+                val alpha = if (frontRearLocked) 1f else 0.45f
+                val lineColor = Color(0xFF00E676).copy(alpha = alpha)
+                val jointColor = Color.White.copy(alpha = if (frontRearLocked) 1f else 0.55f)
                 val leftHip = mapPt(fr.leftHip)
                 val rightHip = mapPt(fr.rightHip)
                 val leftAnkle = mapPt(fr.leftAnkle)
@@ -224,16 +227,17 @@ fun SkeletonOverlay(
                 val ptsLeft = listOfNotNull(leftShoulder, leftHip, leftKnee, leftAnkle)
                 val ptsRight = listOfNotNull(rightShoulder, rightHip, rightKnee, rightAnkle)
                 for (i in 0 until ptsLeft.lastIndex) {
-                    drawLine(Color(0xFF00E676), ptsLeft[i], ptsLeft[i + 1], strokeWidth = 10f)
+                    drawLine(lineColor, ptsLeft[i], ptsLeft[i + 1], strokeWidth = if (frontRearLocked) 10f else 7f)
                 }
                 for (i in 0 until ptsRight.lastIndex) {
-                    drawLine(Color(0xFF00E676), ptsRight[i], ptsRight[i + 1], strokeWidth = 10f)
+                    drawLine(lineColor, ptsRight[i], ptsRight[i + 1], strokeWidth = if (frontRearLocked) 10f else 7f)
                 }
-                drawLine(Color(0xFFFFFFFF), leftHip, leftAnkle, strokeWidth = 3f, alpha = 0.35f)
-                drawLine(Color(0xFFFFFFFF), rightHip, rightAnkle, strokeWidth = 3f, alpha = 0.35f)
-                drawLine(Color(0xFF00E676), leftHip, rightHip, strokeWidth = 8f)
+                if (leftShoulder != null && rightShoulder != null) {
+                    drawLine(lineColor, leftShoulder, rightShoulder, strokeWidth = if (frontRearLocked) 8f else 6f)
+                }
+                drawLine(lineColor, leftHip, rightHip, strokeWidth = if (frontRearLocked) 8f else 6f)
                 listOfNotNull(leftShoulder, rightShoulder, leftHip, rightHip, leftKnee, rightKnee, leftAnkle, rightAnkle).forEach {
-                    drawCircle(Color.White, radius = 12f, center = it)
+                    drawCircle(jointColor, radius = if (frontRearLocked) 12f else 9f, center = it)
                 }
             }
         }

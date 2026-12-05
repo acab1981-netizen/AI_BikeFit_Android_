@@ -1,4 +1,4 @@
-package com.bikefit.ai.camera
+﻿package com.bikefit.ai.camera
 
 import android.graphics.PointF
 import androidx.annotation.OptIn
@@ -7,7 +7,9 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import com.bikefit.ai.domain.analysis.AnglePose
 import com.bikefit.ai.domain.analysis.CameraAngle
+import com.bikefit.ai.domain.analysis.CycleDetector
 import com.bikefit.ai.domain.analysis.FramePose
+import com.bikefit.ai.domain.analysis.FrontRearPose
 import com.bikefit.ai.domain.analysis.PoseConfidence
 import com.bikefit.ai.domain.analysis.PoseTrackerEngine
 import com.bikefit.ai.domain.analysis.TrackedSidePose
@@ -16,26 +18,20 @@ import com.google.mlkit.vision.pose.Pose
 import com.google.mlkit.vision.pose.PoseDetection
 import com.google.mlkit.vision.pose.PoseLandmark
 import com.google.mlkit.vision.pose.accurate.AccuratePoseDetectorOptions
-import kotlin.math.hypot
 
 /**
  * Real-time ML Kit pose analyzer.
- * Side mode: ML Kit pose -> PoseTrackerEngine (acquisition/lock/EMA/grace) -> UI/CycleDetector.
- * Front/Rear mode: extractor-based two-side rendering (no side lock).
+ * Side mode: ML Kit pose -> PoseTrackerEngine (acquisition/lock/grace) -> UI/CycleDetector.
+ * Front/Rear mode: ML Kit pose -> PoseTrackerEngine front/rear validation/lock -> UI/CycleDetector.
  */
-import com.bikefit.ai.domain.analysis.CycleDetector // Import CycleDetector here
-// ... [rest of imports]
-
 class PoseAnalyzer(
     angle: CameraAngle,
     private val onPoseDetected: (AnglePose?, Int, Int, String?, TrackedSidePose?) -> Unit,
     /** AR: auto-pick closer side instead of fixed side. */
     private val autoDetectSide: Boolean = false,
-    // ADDED: CycleDetector instance for video/realtime analysis integration
     val cycleDetector: CycleDetector = CycleDetector(),
     private val onAngleChanged: ((CameraAngle) -> Unit)? = null
 ) : ImageAnalysis.Analyzer {
-// ... [rest of the class]
 
     private val extractor = PoseLandmarkExtractor(
         angle = angle,
@@ -135,13 +131,25 @@ class PoseAnalyzer(
     }
 
     private fun handleFrontRearPose(pose: Pose, timestampMs: Long, imgW: Int, imgH: Int) {
-        val result = try {
-            extractor.extractWithHint(pose, timestampMs, imgW, imgH)
+        val extracted = try {
+            extractor.extractFrontRearWithConfidence(pose, timestampMs)
         } catch (_: Exception) {
-            PoseLandmarkExtractor.ExtractionResult(null, null)
+            null
         }
-        sideTracker.reset()
-        emit(result.pose, imgW, imgH, result.wrongSideHint, null)
+        if (extracted == null) {
+            val tracked = sideTracker.onFrameLost(timestampMs, currentAngle)
+            emit(null, imgW, imgH, null, tracked)
+            return
+        }
+        val tracked = sideTracker.processFrontRear(
+            frame = extracted.frame,
+            confidence = extracted.confidence,
+            timestampMs = timestampMs,
+            imageHeight = imgH,
+            cameraAngle = currentAngle
+        )
+        val poseOut = tracked.frontRearFrame?.let { AnglePose.FrontRear(it) }
+        emit(poseOut, imgW, imgH, null, tracked)
     }
 
     private fun handleSidePose(pose: Pose, timestampMs: Long, imgW: Int, imgH: Int) {
@@ -149,27 +157,22 @@ class PoseAnalyzer(
         val right = readSideCandidate(pose, PoseTrackerEngine.Side.RIGHT, timestampMs)
         val wrongSideHint = if (!autoDetectSide) wrongSideHint(pose) else null
 
-        val tracked = sideTracker.processAuto(left, right, timestampMs, imgH)
+        val tracked = sideTracker.processAuto(left, right, timestampMs, imgH, currentAngle)
         val poseOut = tracked.frame?.let { AnglePose.Side(it) }
         emit(poseOut, imgW, imgH, wrongSideHint, tracked)
     }
 
     private fun handleNoPose(imgW: Int, imgH: Int) {
+        val tracked = sideTracker.onFrameLost(System.currentTimeMillis(), currentAngle)
         if (isSideMode()) {
-            val tracked = sideTracker.onFrameLost(System.currentTimeMillis())
             emit(tracked.frame?.let { AnglePose.Side(it) }, imgW, imgH, null, tracked)
         } else {
-            emit(null, imgW, imgH, null, null)
+            emit(tracked.frontRearFrame?.let { AnglePose.FrontRear(it) }, imgW, imgH, null, tracked)
         }
     }
 
     private fun isSideMode(): Boolean =
         currentAngle == CameraAngle.RIGHT_SIDE || currentAngle == CameraAngle.LEFT_SIDE || autoDetectSide
-
-    private data class SideSample(
-        val frame: FramePose,
-        val confidence: PoseConfidence
-    )
 
     private fun readSideCandidate(pose: Pose, side: PoseTrackerEngine.Side, timestampMs: Long): PoseTrackerEngine.SideCandidate? {
         val left = side == PoseTrackerEngine.Side.LEFT
@@ -215,7 +218,13 @@ class PoseAnalyzer(
         ).average().toFloat()
         val depthZ = listOf(shoulder, hip, knee, ankle).map { it.position3D.z }.average().toFloat()
         val headFacesCamera = isHeadFacingCamera(pose, side)
-        return PoseTrackerEngine.SideCandidate(side, frame, confidence, avgLikelihood, depthZ, headFacesCamera)
+        val coreTorsoCount = listOf(
+            PoseLandmark.LEFT_SHOULDER,
+            PoseLandmark.RIGHT_SHOULDER,
+            PoseLandmark.LEFT_HIP,
+            PoseLandmark.RIGHT_HIP
+        ).count { (pose.getPoseLandmark(it)?.inFrameLikelihood ?: 0f) >= PoseTrackerEngine.CORE_TORSO_CONFIDENCE }
+        return PoseTrackerEngine.SideCandidate(side, frame, confidence, avgLikelihood, depthZ, headFacesCamera, coreTorsoCount)
     }
 
     private fun isHeadFacingCamera(pose: Pose, side: PoseTrackerEngine.Side): Boolean {
@@ -246,12 +255,12 @@ class PoseAnalyzer(
             leftZ < rightZ - SIDE_DEPTH_MARGIN &&
                 leftConfidence > rightConfidence &&
                 currentAngle == CameraAngle.RIGHT_SIDE ->
-                "В кадре левая сторона — поверните велосипед правой стороной (№2)."
+                "В кадре левая сторона — поверните велосипед правой стороной (Д-2)."
 
             rightZ < leftZ - SIDE_DEPTH_MARGIN &&
                 rightConfidence > leftConfidence &&
                 currentAngle == CameraAngle.LEFT_SIDE ->
-                "В кадре правая сторона — поверните велосипед левой стороной (№1)."
+                "В кадре правая сторона — поверните велосипед левой стороной (Д-1)."
 
             else -> null
         }
@@ -322,4 +331,3 @@ class PoseAnalyzer(
 private fun android.graphics.PointF.toPointF(): PointF = PointF(x, y)
 
 private fun PointF.isFinite(): Boolean = x.isFinite() && y.isFinite()
-

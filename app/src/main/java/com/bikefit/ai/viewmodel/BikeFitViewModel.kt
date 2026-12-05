@@ -1,4 +1,4 @@
-package com.bikefit.ai.viewmodel
+﻿package com.bikefit.ai.viewmodel
 
 import android.graphics.PointF
 import android.util.Log
@@ -498,7 +498,13 @@ class BikeFitViewModel(
                         cycleDetector.addFrame(tracked.frame)
                     }
                 }
-                is AnglePose.FrontRear -> cycleDetector.addFrontRearFrame(pose.frame)
+                is AnglePose.FrontRear -> {
+                    val tracked = trackedSidePose
+                    val isLockedFrontRear = tracked?.state == TrackerState.LOCKED && !tracked.isGraceFrame
+                    if (isLockedFrontRear) {
+                        cycleDetector.addFrontRearFrame(tracked.frontRearFrame ?: pose.frame)
+                    }
+                }
             }
             _uiState.value = _uiState.value.copy(liveAngleStats = cycleDetector.getLiveAngleStats())
         } catch (e: Exception) {
@@ -556,11 +562,15 @@ class BikeFitViewModel(
                 step !in captured
             }
         } ?: angle
+        cycleDetector.clear()
+        lastAnglePose = null
         _uiState.value = _uiState.value.copy(
             capturedAngles = captured,
             selectedAngle = next,
             lastPose = null,
             lastFrontRearPose = null,
+            lastTrackedPose = null,
+            liveAngleStats = null,
             isRecording = false,
             isLoading = false,
             importProgress = null,
@@ -588,4 +598,5 @@ class BikeFitViewModel(
         spacersHeightMm = 20
     )
 }
+
 

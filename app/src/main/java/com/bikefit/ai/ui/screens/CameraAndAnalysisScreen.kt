@@ -1,10 +1,11 @@
-package com.bikefit.ai.ui.screens
+﻿package com.bikefit.ai.ui.screens
 
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +47,11 @@ fun CameraAndAnalysisScreen(
     val angleHudVisible = sideLockedPose != null && sideLockedPose.isLocked &&
         isSideAngle && livePose != null && hasValidAngles
     var showAngles by remember { mutableStateOf(true) }
+
+    // При смене шага 3D-замера (auto-advance) синхронизируем анализатор/ракурс.
+    LaunchedEffect(state.selectedAngle) {
+        onSelectAngle(state.selectedAngle)
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
         // Авто-адаптация под ориентацию/размер: в ландшафте панель действий уходит на бок.
@@ -91,3 +97,4 @@ fun CameraAndAnalysisScreen(
         )
     }
 }
+

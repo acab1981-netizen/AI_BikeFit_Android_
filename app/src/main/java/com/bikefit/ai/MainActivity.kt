@@ -1,4 +1,4 @@
-package com.bikefit.ai
+﻿package com.bikefit.ai
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -107,8 +107,10 @@ class MainActivity : ComponentActivity() {
                     },
                     onOpenCamera = { express -> openCamera(express) },
                     onSelectAngle = { angle ->
-                        viewModel.selectAngle(angle)
-                        // Не пересоздаём камеру при смене ракурса: только обновляем режим анализа.
+                        if (viewModel.uiState.value.selectedAngle != angle) {
+                            viewModel.selectAngle(angle)
+                        }
+                        // На перестановку камеры/смену шага 3D-замера обновляем анализатор.
                         poseAnalyzer?.updateAngle(angle)
                     },
                     onPickVideo = {
@@ -245,3 +247,4 @@ class MainActivity : ComponentActivity() {
         cameraExecutor.shutdown()
     }
 }
+
