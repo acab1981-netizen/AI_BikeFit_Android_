@@ -40,7 +40,9 @@ data class FitRecommendation(
     val advice: String,
     /** Числовые границы целевой нормы для графической шкалы и PDF. */
     val minTarget: Float? = null,
-    val maxTarget: Float? = null
+    val maxTarget: Float? = null,
+    /** Единица измерения в карточке и PDF: градусы по умолчанию, мм для KOPS. */
+    val displayUnit: String = "°"
 )
 
 /** Контейнер метрик всех снятых/импортированных ракурсов. */
@@ -59,6 +61,13 @@ object BikeFitAdvisor {
         goal: RideGoal = RideGoal.BALANCED
     ): List<FitRecommendation> {
         val list = mutableListOf<FitRecommendation>()
+        val cadenceHint = metrics.cadenceRpm?.let { rpm ->
+            when {
+                rpm < 65 -> " Каденс во время замера ${rpm} об/мин ниже 65: в нижней точке колено разгибается сильнее, поэтому оценку высоты седла стоит повторить в комфортном темпе."
+                rpm > 110 -> " Каденс во время замера ${rpm} об/мин выше 110: нога не успевает полностью разгибаться, поэтому оценку высоты седла стоит повторить в спокойном темпе."
+                else -> ""
+            }
+        } ?: ""
         val flexShift = when (profile.flexibility) {
             FlexibilityLevel.LOW -> 4f
             FlexibilityLevel.MEDIUM -> 0f
@@ -92,7 +101,45 @@ object BikeFitAdvisor {
             else -> FitRecommendation("Высота седла", knee.roundToInt(), "${kMin.toInt()}–${kMax.toInt()}°", Status.OPTIMAL,
                 "Оптимальное разгибание ноги в нижней точке. Регулировка не требуется.")
         }
-        list.add(kneeRec.copy(minTarget = kMin, maxTarget = kMax))
+        list.add(kneeRec.copy(
+            minTarget = kMin,
+            maxTarget = kMax,
+            advice = kneeRec.advice + cadenceHint
+        ))
+
+        // 1b. KOPS — положение колена относительно оси педали в фазе «3 часа».
+        // Перевод в миллиметры через примерную длину голени (≈52% инсима).
+        metrics.kopsOffsetRatio?.let { ratio ->
+            val shinLengthMm = profile.inseamMm * 0.52f
+            val offsetMm = (ratio * shinLengthMm).roundToInt()
+            val shiftMm = abs(offsetMm).coerceIn(10, 25)
+            val bikeNote = when (profile.bikeType) {
+                BikeType.ROAD -> " Для шоссе держите колено чуть впереди оси педали."
+                BikeType.GRAVEL -> " Для грэвела допустим чуть больший запас назад."
+                BikeType.MTB -> " Для MTB важнее стабильность на подъёмах: не сдвигайте седло слишком вперёд."
+            }
+            list.add(
+                when {
+                    ratio > 0.05f -> FitRecommendation(
+                        "Сдвиг седла (KOPS)", offsetMm, "-15..+15 мм", Status.WARNING,
+                        "Колено на ${abs(offsetMm)} мм впереди оси педали (норма −15..+15 мм). " +
+                            "Сдвиньте седло назад на ~$shiftMm мм.$bikeNote",
+                        minTarget = -15f, maxTarget = 15f, displayUnit = "мм"
+                    )
+                    ratio < -0.04f -> FitRecommendation(
+                        "Сдвиг седла (KOPS)", offsetMm, "-15..+15 мм", Status.WARNING,
+                        "Колено на ${abs(offsetMm)} мм позади оси педали (норма −15..+15 мм). " +
+                            "Сдвиньте седло вперёд на ~$shiftMm мм.$bikeNote",
+                        minTarget = -15f, maxTarget = 15f, displayUnit = "мм"
+                    )
+                    else -> FitRecommendation(
+                        "Сдвиг седла (KOPS)", offsetMm, "-15..+15 мм", Status.OPTIMAL,
+                        "Колено в пределах нормы относительно оси педали. Сдвиг седла не требуется.$bikeNote",
+                        minTarget = -15f, maxTarget = 15f, displayUnit = "мм"
+                    )
+                }
+            )
+        }
 
         // 2. Закрытый угол бедра (TDC) + проверка шатунов
         val hipMin = (if (profile.bikeType == BikeType.ROAD) 70f else 74f) + (flexShift * 0.5f)

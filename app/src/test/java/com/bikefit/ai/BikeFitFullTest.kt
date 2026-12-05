@@ -1,7 +1,12 @@
-﻿package com.bikefit.ai
+package com.bikefit.ai
 
 import android.graphics.PointF
+import com.bikefit.ai.domain.advisor.BikeFitAdvisor
+import com.bikefit.ai.domain.advisor.BikeType
+import com.bikefit.ai.domain.advisor.FlexibilityLevel
+import com.bikefit.ai.domain.advisor.RiderBikeProfile
 import com.bikefit.ai.domain.analysis.CycleDetector
+import com.bikefit.ai.domain.analysis.CycleMetrics
 import com.bikefit.ai.domain.analysis.FramePose
 import com.bikefit.ai.domain.analysis.PoseConfidence
 import com.bikefit.ai.domain.analysis.PoseTrackerEngine
@@ -254,6 +259,54 @@ class BikeFitFullTest {
             return base.copy(knee = PointF(700f, 520f), ankle = PointF(800f, 700f))
         }
         return base
+    }
+
+    @Test
+    fun testCadenceCalculation_750MsIntervals() {
+        val detector = CycleDetector()
+        // Три полных оборота по 750 мс → 60 000 / 750 = 80 об/мин.
+        assertEquals(80, detector.calculateCadenceRpm(listOf(0L, 750L, 1500L, 2250L)) ?: -1)
+        // Слишком быстрые и слишком медленные интервалы отбрасываются.
+        assertNull(detector.calculateCadenceRpm(listOf(0L, 300L, 600L)))
+        assertNull(detector.calculateCadenceRpm(listOf(0L, 3000L, 6000L)))
+        assertNull(detector.calculateCadenceRpm(listOf(0L)))
+    }
+
+    @Test
+    fun testKopsRecommendation_SeatBackWhenKneeTooFarForward() {
+        val profile = RiderBikeProfile(
+            heightMm = 1800,
+            inseamMm = 900,
+            flexibility = FlexibilityLevel.MEDIUM,
+            bikeType = BikeType.ROAD,
+            crankLengthMm = 172.5,
+            frameStackMm = 550,
+            frameReachMm = 395,
+            stemLengthMm = 100,
+            spacersHeightMm = 20
+        )
+        val metrics = CycleMetrics(
+            avgKneeBdc = 145f,
+            avgHipTdc = 95f,
+            avgShoulder = 45f,
+            avgElbow = 90f,
+            avgTorso = 48f,
+            pelvicRockingRatio = 0.01f,
+            bestBdcFrame = null,
+            bestTdcFrame = null,
+            cadenceRpm = 80,
+            kopsOffsetRatio = 0.10f
+        )
+
+        val rec = BikeFitAdvisor.evaluate(metrics, profile)
+            .first { it.title == "Сдвиг седла (KOPS)" }
+        assertEquals("мм", rec.displayUnit)
+        assertTrue(rec.advice.contains("назад"))
+        // Нормальный каденс не добавляет предупреждение к высоте седла.
+        assertFalse(BikeFitAdvisor.evaluate(metrics, profile).first().advice.contains("Каденс"))
+
+        val lowCadence = BikeFitAdvisor.evaluate(metrics.copy(cadenceRpm = 55), profile)
+        assertTrue(lowCadence.first().advice.contains("ниже 65"))
     }
 
     private var initialSetupCounter = 0

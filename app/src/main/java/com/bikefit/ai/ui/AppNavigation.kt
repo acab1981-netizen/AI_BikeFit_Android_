@@ -236,7 +236,8 @@ fun MainScreen(
                                 state.reportTimestampMs.takeIf { it != 0L }
                                     ?: System.currentTimeMillis(),
                                 viewModel.currentProfile,
-                                state.recommendations
+                                state.recommendations,
+                                cadenceRpm = state.cadenceRpm
                             )
                             ReportExporter.sharePdf(context, file)
                         } catch (e: Exception) {

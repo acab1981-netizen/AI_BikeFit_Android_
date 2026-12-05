@@ -2,6 +2,7 @@ package com.bikefit.ai.domain.analysis
 
 import android.graphics.PointF
 import com.bikefit.ai.domain.math.AngleCalculator
+import kotlin.math.roundToInt
 
 data class FramePose(
     val timestampMs: Long,
@@ -22,7 +23,11 @@ data class CycleMetrics(
     val avgTorso: Float,
     val pelvicRockingRatio: Float,
     val bestBdcFrame: FramePose?,
-    val bestTdcFrame: FramePose?
+    val bestTdcFrame: FramePose?,
+    /** Средний каденс по временным меткам нижних мёртвых точек. null — обороты не обнаружены. */
+    val cadenceRpm: Int? = null,
+    /** KOPS: смещение колена относительно оси педали в долях длины голени. */
+    val kopsOffsetRatio: Float? = null
 )
 
 data class FrontRearPose(
@@ -56,7 +61,9 @@ data class LiveAngleStats(
     val knee: JointAngleStats = JointAngleStats(),
     val hip: JointAngleStats = JointAngleStats(),
     val elbow: JointAngleStats = JointAngleStats(),
-    val shoulder: JointAngleStats = JointAngleStats()
+    val shoulder: JointAngleStats = JointAngleStats(),
+    /** Живой каденс из скользящего окна; null пока не найдено минимум два BDC. */
+    val cadenceRpm: Int? = null
 )
 
 class CycleDetector {
@@ -132,8 +139,76 @@ class CycleDetector {
             knee = JointAngleStats(current.knee, window.maxOf { it.knee }, window.minOf { it.knee }),
             hip = JointAngleStats(current.hip, window.maxOf { it.hip }, window.minOf { it.hip }),
             elbow = JointAngleStats(current.elbow, window.maxOf { it.elbow }, window.minOf { it.elbow }),
-            shoulder = JointAngleStats(current.shoulder, window.maxOf { it.shoulder }, window.minOf { it.shoulder })
+            shoulder = JointAngleStats(current.shoulder, window.maxOf { it.shoulder }, window.minOf { it.shoulder }),
+            cadenceRpm = calculateCadenceRpm(detectBdcTimestamps(window))
         )
+    }
+
+    /**
+     * Каденс по меткам нижних мёртвых точек. Интервалы вне 400–2000 мс считаются выбросами
+     * (остановка, рывок камеры, потеря трекера) и в среднее не попадают.
+     */
+    fun calculateCadenceRpm(bdcTimestampsMs: List<Long>): Int? {
+        if (bdcTimestampsMs.size < 2) return null
+        val sorted = bdcTimestampsMs.sorted()
+        val intervals = sorted.zipWithNext().map { (from, to) -> to - from }
+            .filter { it in MIN_CYCLE_INTERVAL_MS..MAX_CYCLE_INTERVAL_MS }
+        if (intervals.isEmpty()) return null
+        val avgCycleMs = intervals.average()
+        if (avgCycleMs <= 0.0) return null
+        return (60_000f / avgCycleMs.toFloat()).roundToInt()
+    }
+
+    /** BDC по тому же правилу локального максимума колена, что и в analyze(). */
+    private fun detectBdcTimestamps(samples: List<AngleSample>): List<Long> {
+        if (samples.size < 5) return emptyList()
+        val indices = mutableListOf<Int>()
+        for (i in 2 until samples.size - 2) {
+            val knee = samples[i].knee
+            if (knee > samples[i - 1].knee && knee > samples[i - 2].knee &&
+                knee >= samples[i + 1].knee && knee >= samples[i + 2].knee &&
+                (indices.isEmpty() || samples[i].timestampMs - samples[indices.last()].timestampMs
+                    >= MIN_PEAK_INTERVAL_MS)
+            ) indices.add(i)
+        }
+        return indices.map { samples[it].timestampMs }
+    }
+
+    /** Медианное KOPS по циклам между соседними BDC; знак учитывает направление езды. */
+    private fun calculateKopsOffsetRatio(snapshot: List<FramePose>, bdcIndices: List<Int>): Float? {
+        if (snapshot.size < 3) return null
+        val facingRight = snapshot.map { it.shoulder.x - it.hip.x }.average() >= 0f
+        val directionSign = if (facingRight) 1f else -1f
+        val segments = if (bdcIndices.size >= 2) {
+            bdcIndices.zipWithNext().map { (from, to) -> from + 1 until to }
+        } else {
+            listOf(snapshot.indices)
+        }
+        val ratios = mutableListOf<Float>()
+        for (segment in segments) {
+            val extreme = if (facingRight) {
+                segment.maxByOrNull { snapshot[it].ankle.x }
+            } else {
+                segment.minByOrNull { snapshot[it].ankle.x }
+            } ?: continue
+            val frame = snapshot[extreme]
+            val shinLength = kotlin.math.hypot(
+                (frame.knee.x - frame.ankle.x).toDouble(),
+                (frame.knee.y - frame.ankle.y).toDouble()
+            ).toFloat()
+            if (shinLength < MIN_SHIN_LENGTH_PX) continue
+            val pedalAxisX = frame.ankle.x + directionSign * shinLength * PEDAL_AXIS_SHIN_RATIO
+            val offsetPx = (frame.knee.x - pedalAxisX) * directionSign
+            ratios.add(offsetPx / shinLength)
+        }
+        if (ratios.isEmpty()) return null
+        val sorted = ratios.sorted()
+        val middle = sorted.size / 2
+        return if (sorted.size % 2 == 1) {
+            sorted[middle]
+        } else {
+            (sorted[middle - 1] + sorted[middle]) / 2f
+        }
     }
 
     fun analyze(): CycleMetrics? {
@@ -188,6 +263,8 @@ class CycleDetector {
         if (bdcIndices.isEmpty() || tdcIndices.isEmpty()) return null
         val bdcAngles = bdcIndices.map { smoothedKneeAngles[it] }
         val tdcAngles = tdcIndices.map { smoothedHipAngles[it] }
+        val cadenceRpm = calculateCadenceRpm(bdcIndices.map { snapshot[it].timestampMs })
+        val kopsOffsetRatio = calculateKopsOffsetRatio(snapshot, bdcIndices)
 
         val sortedHipY = snapshot.map { it.hip.y }.sorted()
         val p90 = sortedHipY[(sortedHipY.size * 0.9).toInt().coerceAtMost(sortedHipY.lastIndex)]
@@ -205,7 +282,9 @@ class CycleDetector {
             avgTorso = snapshot.map { AngleCalculator.calculateTorsoAngle(it.hip, it.shoulder) }.average().toFloat(),
             pelvicRockingRatio = hipAmp / torsoLen,
             bestBdcFrame = snapshot[bdcIndices[bdcIndices.size / 2]],
-            bestTdcFrame = snapshot[tdcIndices[tdcIndices.size / 2]]
+            bestTdcFrame = snapshot[tdcIndices[tdcIndices.size / 2]],
+            cadenceRpm = cadenceRpm,
+            kopsOffsetRatio = kopsOffsetRatio
         )
     }
 
@@ -276,6 +355,11 @@ class CycleDetector {
         const val MAX_FRAMES = 600
         const val MIN_PEDAL_MOTION_RATIO = 0.08f
         const val LIVE_STATS_WINDOW_MS = 4000L
+        const val MIN_CYCLE_INTERVAL_MS = 400L
+        const val MAX_CYCLE_INTERVAL_MS = 2000L
+        const val MIN_SHIN_LENGTH_PX = 5f
+        /** Ось педали находится примерно на 22% длины голени вперёд от лодыжки. */
+        const val PEDAL_AXIS_SHIN_RATIO = 0.22f
         const val NO_PEDAL_MOTION_MESSAGE =
             "Движение педалей не обнаружено — крутите педали не менее 4 секунд"
     }

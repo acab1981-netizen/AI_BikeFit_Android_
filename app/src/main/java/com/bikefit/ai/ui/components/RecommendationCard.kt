@@ -47,7 +47,7 @@ fun RecommendationCard(rec: FitRecommendation) {
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    "${rec.measuredDeg}° (норма ${rec.targetRange})",
+                    "${rec.measuredDeg}${rec.displayUnit} (норма ${rec.targetRange})",
                     color = borderColor,
                     fontWeight = FontWeight.Bold
                 )

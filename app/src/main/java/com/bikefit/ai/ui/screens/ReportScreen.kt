@@ -50,6 +50,19 @@ fun ReportScreen(
                 Text("Недостаточно данных для отчёта. Снимите хотя бы один ракурс.")
             }
 
+            state.cadenceRpm?.let { rpm ->
+                val cadenceStatus = when {
+                    rpm < 65 -> "низкий — колено разгибается сильнее"
+                    rpm > 110 -> "высокий — колено не успевает разгибаться"
+                    else -> "в норме"
+                }
+                Text(
+                    text = "Каденс во время замера: $rpm об/мин ($cadenceStatus)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (rpm in 65..110) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                )
+            }
+
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(12.dp)

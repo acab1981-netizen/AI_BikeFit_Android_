@@ -22,6 +22,7 @@ fun List<FitRecommendation>.recommendationsToJson(): String {
                 .put("advice", rec.advice)
                 .put("minTarget", rec.minTarget ?: JSONObject.NULL)
                 .put("maxTarget", rec.maxTarget ?: JSONObject.NULL)
+                .put("displayUnit", rec.displayUnit)
         )
     }
     return array.toString()
@@ -45,7 +46,8 @@ fun String.toFitRecommendations(): List<FitRecommendation> {
                                 .getOrDefault(Status.WARNING),
                             advice = obj.optString("advice"),
                             minTarget = obj.optNullableFloat("minTarget"),
-                            maxTarget = obj.optNullableFloat("maxTarget")
+                            maxTarget = obj.optNullableFloat("maxTarget"),
+                            displayUnit = obj.optString("displayUnit", "°")
                         )
                     )
                 }

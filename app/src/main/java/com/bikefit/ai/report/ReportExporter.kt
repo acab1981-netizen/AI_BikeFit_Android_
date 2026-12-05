@@ -27,7 +27,8 @@ class ReportExporter(private val context: Context) {
     fun export(
         timestampMs: Long,
         profile: RiderBikeProfile,
-        recommendations: List<FitRecommendation>
+        recommendations: List<FitRecommendation>,
+        cadenceRpm: Int? = null
     ): File {
         val document = PdfDocument()
 
@@ -126,6 +127,13 @@ class ReportExporter(private val context: Context) {
         ).joinToString(" | ")
         if (frameText.isNotEmpty()) line(frameText, bodyPaint)
         line("Угол выноса: ${profile.stemAngleDeg}°", bodyPaint)
+        val cadenceText = when {
+            cadenceRpm == null -> "Каденс во время замера: не определён"
+            cadenceRpm < 65 -> "Каденс во время замера: $cadenceRpm об/мин (низкий — колено разгибается сильнее)"
+            cadenceRpm > 110 -> "Каденс во время замера: $cadenceRpm об/мин (высокий — колено не успевает разгибаться)"
+            else -> "Каденс во время замера: $cadenceRpm об/мин (норма 65–110)"
+        }
+        line(cadenceText, bodyPaint)
         y += 10f
 
         // --- Измерения и рекомендации ---
@@ -135,7 +143,7 @@ class ReportExporter(private val context: Context) {
         } else {
             recommendations.forEachIndexed { index, rec ->
                 line("${index + 1}. ${rec.title}", boldPaint, 18f)
-                line("Измерено: ${rec.measuredDeg}° | Норма: ${rec.targetRange} | Статус: ${statusLabel(rec.status)}", bodyPaint)
+                line("Измерено: ${rec.measuredDeg}${rec.displayUnit} | Норма: ${rec.targetRange} | Статус: ${statusLabel(rec.status)}", bodyPaint)
                 // Отделяем текст измерения от графической шкалы.
                 y += 14f
                 if (y > 760f) nextPage()
@@ -208,7 +216,7 @@ class ReportExporter(private val context: Context) {
         canvas.drawLine(markerX, top - 3f, markerX, top + trackHeight + 3f, borderPaint)
         canvas.drawCircle(markerX, centerY, 5f, markerPaint)
         canvas.drawCircle(markerX, centerY, 5f, borderPaint)
-        canvas.drawText("${rec.measuredDeg}°", markerX + 7f, top + trackHeight + 15f, labelPaint)
+        canvas.drawText("${rec.measuredDeg}${rec.displayUnit}", markerX + 7f, top + trackHeight + 15f, labelPaint)
     }
 
     private fun parsePdfTargetRange(range: String): Pair<Float, Float?>? {

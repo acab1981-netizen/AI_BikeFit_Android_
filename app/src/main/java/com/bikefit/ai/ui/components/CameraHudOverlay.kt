@@ -63,6 +63,7 @@ fun CameraHudOverlay(
     val context = LocalContext.current
     val captureActive = state.isCountingDown || state.isRecording
     val importingVideo = state.importProgress != null
+    val hudCadence = state.liveAngleStats?.cadenceRpm ?: state.cadenceRpm
 
     Box(modifier = Modifier.fillMaxSize()) {
         // HUD с текущими углами: показываем только при захваченном трекере и валидных углах.
@@ -90,6 +91,13 @@ fun CameraHudOverlay(
                         color = Color.White,
                         style = MaterialTheme.typography.labelLarge
                     )
+                    if (hudCadence != null && hudCadence > 0) {
+                        Text(
+                            text = "Каденс: $hudCadence об/мин",
+                            color = Color(0xFF00E676),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
                 }
             }
         }

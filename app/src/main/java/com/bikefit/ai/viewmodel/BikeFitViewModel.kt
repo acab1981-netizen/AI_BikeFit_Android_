@@ -62,6 +62,8 @@ data class BikeFitUiState(
     val lastFrontRearPose: FrontRearPose? = null,
     val lastTrackedPose: TrackedSidePose? = null,
     val liveAngleStats: LiveAngleStats? = null,
+    /** Каденс замера, зафиксированный в отчёте (актуально и для PDF). */
+    val cadenceRpm: Int? = null,
     val imageWidth: Int = 0,
     val imageHeight: Int = 0,
     val recommendations: List<FitRecommendation> = emptyList(),
@@ -392,6 +394,7 @@ class BikeFitViewModel(
         val timestampMs = System.currentTimeMillis()
         _uiState.value = _uiState.value.copy(
             recommendations = recommendations,
+            cadenceRpm = session.right?.cadenceRpm ?: session.left?.cadenceRpm,
             reportTimestampMs = timestampMs,
             errorMessage = null,
             isLoading = false,
