@@ -4,9 +4,12 @@ import android.graphics.PointF
 import com.bikefit.ai.domain.advisor.BikeFitAdvisor
 import com.bikefit.ai.domain.advisor.BikeType
 import com.bikefit.ai.domain.advisor.FlexibilityLevel
+import com.bikefit.ai.domain.advisor.MultiAngleSession
 import com.bikefit.ai.domain.advisor.RiderBikeProfile
+import com.bikefit.ai.domain.analysis.CameraAngle
 import com.bikefit.ai.domain.analysis.CycleDetector
 import com.bikefit.ai.domain.analysis.CycleMetrics
+import com.bikefit.ai.domain.analysis.FrontRearMetrics
 import com.bikefit.ai.domain.analysis.FramePose
 import com.bikefit.ai.domain.analysis.PoseConfidence
 import com.bikefit.ai.domain.analysis.PoseTrackerEngine
@@ -17,6 +20,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import java.util.concurrent.TimeUnit
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 @RunWith(JUnit4::class)
 class BikeFitFullTest {
@@ -64,6 +71,18 @@ class BikeFitFullTest {
     }
 
     @Test
+    fun testRejectsStaticBikeFrame() {
+        engine.reset()
+        // Валидные пропорции, но цикл замеров слишком статичен:
+        // смещение педалей < 8% длины торса — трекер не должен перейти в LOCKED.
+        repeat(5) { i ->
+            val result = engine.process(createCyclistPose(frame = 0), validConfidence, (i + 1).toLong(), 1000)
+            assertEquals(TrackerState.ACQUISITION, result.getCurrentState())
+            assertFalse(result.isLocked)
+        }
+    }
+
+    @Test
     fun testLocked_RigidBoneViolation() {
         engine.reset()
         var stablePose = createCyclistPose(frame = 0)
@@ -98,6 +117,50 @@ class BikeFitFullTest {
     }
 
     @Test
+    fun testRigidBoneCheckRejectsAnkleJump() {
+        engine.reset()
+        repeat(5) { i ->
+            engine.process(createCyclistPose(frame = i), validConfidence, (i + 1).toLong(), 1000)
+        }
+        val lastValidFrame = createCyclistPose(frame = 4)
+        // Лодыжка «вылетела» на переднее колесо: длина голени выросла на ~+50% и более.
+        val jumpingPose = lastValidFrame.copy(
+            ankle = PointF(lastValidFrame.ankle.x + 150f, lastValidFrame.ankle.y + 60f)
+        )
+        val result = engine.process(jumpingPose, validConfidence, 6L, 1000)
+
+        assertTrue(result.isLocked)
+        assertTrue(result.isGraceFrame)
+        assertEquals(TrackerState.LOCKED, result.getCurrentState())
+        // Grace period: кадр отбрасывается, но координаты остаются последним валидным скелетом.
+        assertEquals(lastValidFrame.ankle.x, result.frame.ankle.x, 0.01f)
+        assertEquals(lastValidFrame.ankle.y, result.frame.ankle.y, 0.01f)
+    }
+
+    @Test
+    fun testGracePeriodExpiresAfter400ms() {
+        engine.reset()
+        repeat(5) { i ->
+            engine.process(createCyclistPose(frame = i), validConfidence, (i + 1).toLong(), 1000)
+        }
+
+        // +200 мс после последнего валидного кадра: кадр внутри grace window отбрасывается.
+        val graceFrame = engine.process(createMockPose(isLost = true), validConfidence, 205L, 1000)
+        assertTrue(graceFrame.isGraceFrame)
+        assertTrue(graceFrame.isLocked)
+        assertEquals(TrackerState.LOCKED, graceFrame.getCurrentState())
+
+        // +450 мс: grace period истёк — трекер теряет захват и возвращается в ACQUISITION.
+        val expiredFrame = engine.process(createMockPose(isLost = true), validConfidence, 455L, 1000)
+        assertEquals(TrackerState.LOST, expiredFrame.getCurrentState())
+        assertFalse(expiredFrame.isLocked)
+
+        val reacquired = engine.process(createCyclistPose(frame = 0), validConfidence, 1000L, 1000)
+        assertEquals(TrackerState.ACQUISITION, reacquired.getCurrentState())
+        assertFalse(reacquired.isLocked)
+    }
+
+    @Test
     fun testHandOrArmRejected() {
         engine.reset()
         // Поза "рука перед монитором" без головы: прямая линия, плохие пропорции/углы.
@@ -120,6 +183,28 @@ class BikeFitFullTest {
     }
 
     @Test
+    fun testRejectsHandOrArmWithoutHead() {
+        engine.reset()
+        // Имитация «руки перед монитором»: нет головы над плечом, нарушены пропорции бедро/торс.
+        val armPose = FramePose(
+            timestampMs = 1L,
+            shoulder = mockPoint(100f, 100f), // пальцы
+            elbow = mockPoint(100f, 170f),
+            wrist = mockPoint(100f, 210f),
+            hip = mockPoint(100f, 140f),      // запястье
+            knee = mockPoint(100f, 260f),     // предплечье
+            ankle = mockPoint(100f, 380f),    // локоть
+            head = null
+        )
+
+        repeat(6) { i ->
+            val result = engine.process(armPose.copy(timestampMs = (i + 1).toLong()), validConfidence, (i + 1).toLong(), 1000)
+            assertEquals(TrackerState.ACQUISITION, result.getCurrentState())
+            assertFalse(result.isLocked)
+        }
+    }
+
+    @Test
     fun testCycleDetector_BasicFunctionality() {
         val detector = CycleDetector()
         val samplePose = createCyclistPose(frame = 0)
@@ -127,6 +212,51 @@ class BikeFitFullTest {
         detector.processLockedFrame(samplePose, 100L)
         val stats = detector.getLiveAngleStats()
         assertNotNull("Should calculate live angle stats", stats)
+    }
+
+    @Test
+    fun testCadenceCalculationAccuracy() {
+        // Синусоидальный цикл педалирования: 4 оборота по 750 мс → 80 об/мин.
+        val bdcTimestamps = generateSineBdcTimestamps(periodMs = 750L, cycles = 4)
+        val cadenceRpm = CycleDetector().calculateCadenceRpm(bdcTimestamps)
+        assertNotNull("Каденс должен вычисляться из синусоидального цикла", cadenceRpm)
+        assertEquals(80, cadenceRpm ?: -1)
+    }
+
+    @Test
+    fun testKopsForwardAndBackwardOffset() {
+        val forward = CycleDetector()
+        repeat(121) { i ->
+            val ts = i * 25L
+            forward.addFrame(kopsFrame(ts, shinDx = -52f))
+        }
+        val forwardMetrics = forward.analyze()
+        assertNotNull("Forward KOPS: колено впереди оси педали должно давать положительный ratio", forwardMetrics)
+        assertTrue("KOPS должен быть положительным при выносе колена впереди оси педали", forwardMetrics!!.kopsOffsetRatio!! > 0.05f)
+
+        val backward = CycleDetector()
+        repeat(121) { i ->
+            val ts = i * 25L
+            backward.addFrame(kopsFrame(ts, shinDx = 52f))
+        }
+        val backwardMetrics = backward.analyze()
+        assertNotNull("Backward KOPS: колено позади оси педали должно давать отрицательный ratio", backwardMetrics)
+        assertTrue("KOPS должен быть отрицательным при смещении колена позади оси педали", backwardMetrics!!.kopsOffsetRatio!! < -0.04f)
+    }
+
+    @Test
+    fun testLiveAngleStatsReset() {
+        val detector = CycleDetector()
+        repeat(5) { i ->
+            detector.processLockedFrame(createCyclistPose(frame = i).copy(timestampMs = (i + 1) * 100L))
+        }
+        val stats = detector.getLiveAngleStats()
+        assertNotNull("Live stats должны обновляться на LOCKED кадрах до старта записи", stats)
+        val jointStats = stats!!
+        assertTrue("Live stats должны обновлять ▲ Max и ▼ Min", jointStats.knee.maxDeg > jointStats.knee.minDeg)
+
+        detector.resetLiveStats()
+        assertNull("После resetLiveStats live stats должны быть пустыми", detector.getLiveAngleStats())
     }
 
     @Test
@@ -160,6 +290,24 @@ class BikeFitFullTest {
             lastState = result.state
         }
         assertEquals(PoseTrackerEngine.Side.LEFT, engine.lockedSide)
+        assertEquals(TrackerState.LOCKED, lastState)
+    }
+
+    @Test
+    fun testAutoDetectsCloserSide() {
+        engine.reset()
+        // RIGHT заметен лучше (0.92) и нос правее уха, LEFT слишком слабый (0.55) — трекер должен зацепить RIGHT.
+        val rightBase = makeCandidate(PoseTrackerEngine.Side.RIGHT, avg = 0.92f, z = -0.10f, faces = true, frameOffsetX = 40f)
+        val leftBase = makeCandidate(PoseTrackerEngine.Side.LEFT, avg = 0.55f, z = 0.20f, faces = false, frameOffsetX = -40f)
+
+        var lastState = TrackerState.ACQUISITION
+        repeat(6) { i ->
+            val l = leftBase.copy(frame = cyclistPoseForSide(frame = i, xOffset = -40f), confidence = validConfidence)
+            val r = rightBase.copy(frame = cyclistPoseForSide(frame = i, xOffset = 40f), confidence = validConfidence)
+            val result = engine.processAuto(l, r, (i + 1).toLong(), 1000)
+            lastState = result.state
+        }
+        assertEquals(PoseTrackerEngine.Side.RIGHT, engine.lockedSide)
         assertEquals(TrackerState.LOCKED, lastState)
     }
 
@@ -307,6 +455,144 @@ class BikeFitFullTest {
 
         val lowCadence = BikeFitAdvisor.evaluate(metrics.copy(cadenceRpm = 55), profile)
         assertTrue(lowCadence.first().advice.contains("ниже 65"))
+    }
+
+    @Test
+    fun testKopsAdvisorRecommendations() {
+        val profile = RiderBikeProfile(
+            heightMm = 1800,
+            inseamMm = 900,
+            flexibility = FlexibilityLevel.MEDIUM,
+            bikeType = BikeType.ROAD,
+            crankLengthMm = 172.5,
+            frameStackMm = 550,
+            frameReachMm = 395,
+            stemLengthMm = 100,
+            spacersHeightMm = 20
+        )
+        val metrics = CycleMetrics(
+            avgKneeBdc = 145f,
+            avgHipTdc = 95f,
+            avgShoulder = 45f,
+            avgElbow = 90f,
+            avgTorso = 48f,
+            pelvicRockingRatio = 0.01f,
+            bestBdcFrame = null,
+            bestTdcFrame = null,
+            cadenceRpm = 80,
+            kopsOffsetRatio = 0f
+        )
+
+        // Колено позади оси педали → сдвиг седла вперёд.
+        val forwardMetrics = metrics.copy(kopsOffsetRatio = -0.08f)
+        val forwardRec = BikeFitAdvisor.evaluate(forwardMetrics, profile)
+            .first { it.title == "Сдвиг седла (KOPS)" }
+        assertEquals("мм", forwardRec.displayUnit)
+        assertTrue(forwardRec.advice.contains("вперёд"))
+
+        // Колено впереди оси педали → сдвиг седла назад.
+        val backwardMetrics = metrics.copy(kopsOffsetRatio = 0.12f)
+        val backwardRec = BikeFitAdvisor.evaluate(backwardMetrics, profile)
+            .first { it.title == "Сдвиг седла (KOPS)" }
+        assertTrue(backwardRec.advice.contains("назад"))
+        assertEquals("мм", backwardRec.displayUnit)
+    }
+
+    @Test
+    fun testFull3dSessionHasThreeSteps() {
+        // Полный 3D-замер: строго 3 шага — Бок -> Спереди -> Сзади.
+        assertEquals(3, CameraAngle.FULL_FIT.size)
+        assertEquals(CameraAngle.RIGHT_SIDE, CameraAngle.FULL_FIT[0])
+        assertEquals(CameraAngle.FRONT, CameraAngle.FULL_FIT[1])
+        assertEquals(CameraAngle.REAR, CameraAngle.FULL_FIT[2])
+
+        // После всех трёх шагов формируется отчёт по сессии всех ракурсов.
+        val session = MultiAngleSession(
+            right = CycleMetrics(
+                avgKneeBdc = 145f,
+                avgHipTdc = 95f,
+                avgShoulder = 45f,
+                avgElbow = 90f,
+                avgTorso = 48f,
+                pelvicRockingRatio = 0.01f,
+                bestBdcFrame = null,
+                bestTdcFrame = null,
+                cadenceRpm = 80,
+                kopsOffsetRatio = 0.05f
+            ),
+            front = FrontRearMetrics(
+                leftKneeLateralDeviationRatio = 0.05f,
+                rightKneeLateralDeviationRatio = 0.05f,
+                pelvicTiltAmplitudeDeg = 2f,
+                pelvisWidthPx = 120f
+            ),
+            rear = FrontRearMetrics(
+                leftKneeLateralDeviationRatio = 0.05f,
+                rightKneeLateralDeviationRatio = 0.05f,
+                pelvicTiltAmplitudeDeg = 2f,
+                pelvisWidthPx = 120f
+            )
+        )
+        val recommendations = BikeFitAdvisor.evaluate(session, profileForFullFitTest())
+        assertTrue(recommendations.isNotEmpty())
+    }
+
+    private fun profileForFullFitTest() = RiderBikeProfile(
+        heightMm = 1800,
+        inseamMm = 900,
+        flexibility = FlexibilityLevel.MEDIUM,
+        bikeType = BikeType.ROAD,
+        crankLengthMm = 172.5,
+        frameStackMm = 550,
+        frameReachMm = 395,
+        stemLengthMm = 100,
+        spacersHeightMm = 20
+    )
+
+    /** Генерирует метки нижних мёртвых точек (пики синуса) для цикла длительностью periodMs. */
+    private fun generateSineBdcTimestamps(periodMs: Long, cycles: Int): List<Long> {
+        val timestamps = mutableListOf<Long>()
+        for (cycle in 0 until cycles) {
+            val cycleStart = cycle * periodMs
+            var bestMs = cycleStart
+            var bestAngle = -1e9
+            var t = cycleStart
+            while (t < cycleStart + periodMs) {
+                val angle = 90.0 + 40.0 * sin(2.0 * PI * t / periodMs)
+                if (angle > bestAngle) {
+                    bestAngle = angle
+                    bestMs = t
+                }
+                t += 10L
+            }
+            if (timestamps.isEmpty() || bestMs - timestamps.last() >= 350L) timestamps.add(bestMs)
+        }
+        return timestamps
+    }
+
+    /** Синусоидальный кадр педалирования: колено скользит по кругу с длиной голени shinDx/vy. */
+    private fun kopsFrame(timestampMs: Long, shinDx: Float): FramePose {
+        val periodMs = 750L
+        val theta = 170.0 - 80.0 * sin(2.0 * PI * timestampMs / periodMs)
+        val vy = sqrt(174.0 * 174.0 - shinDx * shinDx)
+        val cosTheta = cos(theta)
+        val sinTheta = sin(theta)
+        val uX = -156.0 * (cosTheta * shinDx - sinTheta * vy) / 174.0
+        val uY = -156.0 * (cosTheta * vy + sinTheta * shinDx) / 174.0
+        val hip = PointF(380f, 400f)
+        val shoulder = PointF(400f, 220f)
+        val knee = PointF(hip.x + uX.toFloat(), hip.y + uY.toFloat())
+        val ankle = PointF(knee.x + shinDx, knee.y + vy.toFloat())
+        return FramePose(
+            timestampMs = timestampMs,
+            shoulder = shoulder,
+            elbow = PointF(460f, 300f),
+            wrist = PointF(520f, 280f),
+            hip = hip,
+            knee = knee,
+            ankle = ankle,
+            head = PointF(410f, 120f)
+        )
     }
 
     private var initialSetupCounter = 0
