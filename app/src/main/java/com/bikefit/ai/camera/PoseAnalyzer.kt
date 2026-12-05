@@ -46,6 +46,10 @@ class PoseAnalyzer(
     private var currentAngle: CameraAngle = angle
 
     @Volatile
+    var lastRotationDegrees: Int = 0
+        private set
+
+    @Volatile
     private var closed = false
 
     /** Prevent ML Kit overload: skip frames while one is in flight. */
@@ -77,6 +81,7 @@ class PoseAnalyzer(
         }
 
         val rotation = imageProxy.imageInfo.rotationDegrees
+        lastRotationDegrees = rotation
         val imgW = if (rotation == 90 || rotation == 270) imageProxy.height else imageProxy.width
         val imgH = if (rotation == 90 || rotation == 270) imageProxy.width else imageProxy.height
 
@@ -331,3 +336,4 @@ class PoseAnalyzer(
 private fun android.graphics.PointF.toPointF(): PointF = PointF(x, y)
 
 private fun PointF.isFinite(): Boolean = x.isFinite() && y.isFinite()
+

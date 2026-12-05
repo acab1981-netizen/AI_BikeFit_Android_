@@ -57,7 +57,7 @@ class ArVideoRecorder(
         .build()
     private val videoCapture: VideoCapture<Recorder> = VideoCapture.withOutput(recorder)
     private val overlayEffect = OverlayEffect(
-        CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE,
+        CameraEffect.VIDEO_CAPTURE,
         2,
         mainHandler
     ) { error -> onError?.invoke(error.message ?: "Ошибка overlay") }
@@ -84,6 +84,7 @@ class ArVideoRecorder(
     var onVideoSaved: ((Uri) -> Unit)? = null
     var onRecordingChanged: ((Boolean) -> Unit)? = null
     var onAngleChanged: ((CameraAngle) -> Unit)? = null
+    var onTrackedPose: ((TrackedSidePose?, Int, Int) -> Unit)? = null
     @Volatile var showAngles: Boolean = false
     @Volatile var selectedAngle: CameraAngle = CameraAngle.RIGHT_SIDE
         private set
@@ -193,6 +194,7 @@ class ArVideoRecorder(
                 latestAngle = tracked?.cameraAngle ?: selectedAngle
                 latestPose = tracked?.frame?.takeIf { tracked.state != TrackerState.LOST }
                 latestFrontRearPose = tracked?.frontRearFrame?.takeIf { tracked.state != TrackerState.LOST }
+                onTrackedPose?.invoke(tracked, width, height)
             },
             autoDetectSide = false,
             onAngleChanged = { angle ->
@@ -280,12 +282,23 @@ class ArVideoRecorder(
     }
 
     private fun mapPoint(point: PointF, canvasWidth: Int, canvasHeight: Int): PointF {
-        val imgW = imageWidth.toFloat().coerceAtLeast(1f)
-        val imgH = imageHeight.toFloat().coerceAtLeast(1f)
-        val scale = maxOf(canvasWidth / imgW, canvasHeight / imgH) // FILL_CENTER (cover)
-        val dx = (canvasWidth - imgW * scale) / 2f
-        val dy = (canvasHeight - imgH * scale) / 2f
-        return PointF(point.x * scale + dx, point.y * scale + dy)
+        // PoseAnalyzer отдаёт координаты в upright-пространстве (после rotation для ML Kit).
+        // OverlayEffect canvas — в пространстве буфера. Переводим точки обратно в буфер.
+        val uprightW = imageWidth.toFloat().coerceAtLeast(1f)
+        val uprightH = imageHeight.toFloat().coerceAtLeast(1f)
+        val rot = poseAnalyzer?.lastRotationDegrees ?: 0
+        val bufPoint = when (rot) {
+            90 -> PointF(uprightH - point.y, point.x)
+            180 -> PointF(uprightW - point.x, uprightH - point.y)
+            270 -> PointF(point.y, uprightW - point.x)
+            else -> PointF(point.x, point.y)
+        }
+        val bufW = if (rot == 90 || rot == 270) uprightH else uprightW
+        val bufH = if (rot == 90 || rot == 270) uprightW else uprightH
+        val scale = maxOf(canvasWidth / bufW, canvasHeight / bufH) // FILL_CENTER (cover)
+        val dx = (canvasWidth - bufW * scale) / 2f
+        val dy = (canvasHeight - bufH * scale) / 2f
+        return PointF(bufPoint.x * scale + dx, bufPoint.y * scale + dy)
     }
 
     private fun drawSidePoseAndHud(
@@ -368,4 +381,7 @@ class ArVideoRecorder(
         canvas.drawText("AI BikeFit", 24f, canvasHeight - 24f, smallTextPaint)
     }
 }
+
+
+
 

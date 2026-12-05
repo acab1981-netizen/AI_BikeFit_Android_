@@ -49,6 +49,8 @@ import com.bikefit.ai.camera.ArVideoRecorder
 import com.bikefit.ai.domain.analysis.CameraAngle
 import com.bikefit.ai.sensor.TiltSensor
 import com.bikefit.ai.ui.components.KeepScreenOn
+import com.bikefit.ai.ui.components.SkeletonOverlay
+import com.bikefit.ai.domain.analysis.TrackedSidePose
 import com.bikefit.ai.voice.VoiceAssistant
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -102,6 +104,9 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var countdownJob by remember { mutableStateOf<Job?>(null) }
     var selectedAngle by remember { mutableStateOf(CameraAngle.RIGHT_SIDE) }
+    var trackedPose by remember { mutableStateOf<TrackedSidePose?>(null) }
+    var poseImageWidth by remember { mutableStateOf(0) }
+    var poseImageHeight by remember { mutableStateOf(0) }
 
     DisposableEffect(recorder) {
         recorder.onError = { message -> errorMessage = message }
@@ -112,6 +117,11 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
             elapsedSeconds = 0
         }
         recorder.onRecordingChanged = { recording -> isRecording = recording }
+        recorder.onTrackedPose = { pose, w, h ->
+            trackedPose = pose
+            poseImageWidth = w
+            poseImageHeight = h
+        }
         onDispose { recorder.release(); voice.shutdown() }
     }
 
@@ -142,6 +152,16 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
             AndroidView(
                 factory = { ctx -> PreviewView(ctx).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }.also { previewView = it } },
                 modifier = Modifier.fillMaxSize()
+            )
+
+            SkeletonOverlay(
+                frontRearPose = trackedPose?.frontRearFrame,
+                imageWidth = poseImageWidth,
+                imageHeight = poseImageHeight,
+                trackedPose = trackedPose,
+                isSideAngle = true,
+                liveAngleStats = null,
+                showAngles = showAngles
             )
 
             Row(
@@ -206,20 +226,7 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (!isRecording && countdown == 0) {
-                        Text("Ракурс", color = Color.White, style = MaterialTheme.typography.labelLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(CameraAngle.RIGHT_SIDE, CameraAngle.FRONT, CameraAngle.REAR).forEach { angle ->
-                                FilterChip(
-                                    selected = selectedAngle == angle,
-                                    onClick = {
-                                        selectedAngle = angle
-                                        recorder.setAngle(angle)
-                                    },
-                                    label = { Text(angle.label) }
-                                )
-                            }
-                        }
+                                        if (!isRecording && countdown == 0) {
                         Text("Задержка старта", color = Color.White, style = MaterialTheme.typography.labelLarge)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(0, 5, 10, 15).forEach { seconds ->
@@ -323,5 +330,8 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
         )
     }
 }
+
+
+
 
 
