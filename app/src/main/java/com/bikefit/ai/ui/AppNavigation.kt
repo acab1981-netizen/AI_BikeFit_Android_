@@ -142,6 +142,24 @@ fun MainScreen(
         }
     }
 
+    // Полный 3D-замер: после завершения всех 3 ракурсов (бок/спереди/сзади) сразу строим отчёт.
+    LaunchedEffect(
+        expressMode,
+        state.capturedAngles.size,
+        state.isRecording,
+        state.isLoading,
+        state.isCountingDown,
+        state.recommendations.size
+    ) {
+        if (!expressMode && screen == AppScreen.CAMERA &&
+            state.capturedAngles.size >= CameraAngle.FULL_FIT.size &&
+            !state.isRecording && !state.isLoading && !state.isCountingDown &&
+            state.recommendations.isEmpty()
+        ) {
+            onGenerateReport()
+        }
+    }
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {

@@ -325,10 +325,10 @@ fun CameraHudOverlay(
                 if (!expressMode && !captureActive && !importingVideo) {
                     Button(
                         onClick = onGenerateReport,
-                        enabled = state.capturedAngles.isNotEmpty(),
+                        enabled = capturedSteps >= 3,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Рассчитать посадку (${state.capturedAngles.size}/4)")
+                        Text("Рассчитать посадку (${capturedSteps}/3)")
                     }
                 }
             }

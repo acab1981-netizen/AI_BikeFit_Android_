@@ -112,6 +112,7 @@ class ReportExporter(private val context: Context) {
         // --- Заголовок ---
         line("AI BikeFit Assistant — Отчет анализа посадки", titlePaint, 24f)
         line("Дата замера: ${formatDate(timestampMs)}", bodyPaint, 18f)
+        line("Тип замера: Full 3D Fit — Полный замер (бок, спереди, сзади)", bodyPaint, 14f)
         y += 8f
 
         // --- Исходные параметры ---

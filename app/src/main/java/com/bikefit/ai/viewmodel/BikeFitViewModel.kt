@@ -62,7 +62,7 @@ data class BikeFitUiState(
     val lastFrontRearPose: FrontRearPose? = null,
     val lastTrackedPose: TrackedSidePose? = null,
     val liveAngleStats: LiveAngleStats? = null,
-    /** ������ �����, ��䨪�஢���� � ����� (���㠫쭮 � ��� PDF). */
+    /** Каденс замера, зафиксированный в отчёте (актуально и для PDF). */
     val cadenceRpm: Int? = null,
     val imageWidth: Int = 0,
     val imageHeight: Int = 0,
@@ -482,7 +482,7 @@ class BikeFitViewModel(
                 !trackedSidePose.isGraceFrame &&
                 trackedSidePose.frame != null
 
-            // �।��ᬮ��: ������塞 / �ࠧ� �� LOCKED, ���� �� ���� 10-ᥪ �����.
+            // Живые ▲/▼: обновляем максимумы/минимумы сразу при LOCKED, включая предпросмотр до старта 10-секундного таймера.
             if (!_uiState.value.isRecording) {
                 if (isLockedSide) {
                     cycleDetector.addFrame(trackedSidePose!!.frame!!)
