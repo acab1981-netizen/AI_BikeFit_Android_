@@ -235,6 +235,7 @@ class BikeFitViewModel(
         lastAnglePose = null
         totalFramesInMeasurement = 0
         validFramesInMeasurement = 0
+        _uiState.value = _uiState.value.copy(liveAngleStats = null)
         // ╨Э╨╡ ╨╖╨░╨┐╨╕╤Б╤Л╨▓╨░╨╡╨╝ ╤Б╤В╨░╤А╤Л╨╡ ╨║╨░╨┤╤А╤Л ╨┐╤А╨╡╨┤╤Л╨┤╤Г╤Й╨╡╨│╨╛ ╨╖╨░╨╝╨╡╤А╨░ ╨▓ ╨╜╨╛╨▓╤Л╨╣ ╤А╨╛╨╗╨╕╨║.
         val prep = current.prepSeconds
         _uiState.value = current.copy(
@@ -472,12 +473,24 @@ class BikeFitViewModel(
         firstOrNull { it.title.startsWith(prefix) }?.measuredDeg ?: 0
 
     fun processPoseForCycleDetection(pose: AnglePose?, trackedSidePose: TrackedSidePose? = null) {
-        if (!_uiState.value.isRecording || pose == null) return
+        if (pose == null) return
         try {
+            val isLockedSide = trackedSidePose?.state == TrackerState.LOCKED &&
+                !trackedSidePose.isGraceFrame &&
+                trackedSidePose.frame != null
+
+            // Предпросмотр: обновляем ▲/▼ сразу при LOCKED, даже до старта 10-сек замера.
+            if (!_uiState.value.isRecording) {
+                if (isLockedSide) {
+                    cycleDetector.addFrame(trackedSidePose!!.frame!!)
+                }
+                _uiState.value = _uiState.value.copy(liveAngleStats = cycleDetector.getLiveAngleStats())
+                return
+            }
+
             when (pose) {
                 is AnglePose.Side -> {
                     val tracked = trackedSidePose ?: return
-                    // Only LOCKED frames are used for BDC/TDC peaks.
                     if (tracked.state == TrackerState.LOCKED && !tracked.isGraceFrame && tracked.frame != null) {
                         cycleDetector.addFrame(tracked.frame)
                     }

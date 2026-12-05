@@ -753,7 +753,7 @@ fun InputAndStartScreen(
                 "Дополнительные параметры рамы и кокпита (опционально)",
                 style = MaterialTheme.typography.titleSmall
             )
-            Text(if (geometryExpanded) "в–І" else "в–ј")
+            Text(if (geometryExpanded) "▲" else "▼")
         }
         AnimatedVisibility(visible = geometryExpanded) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1469,7 +1469,7 @@ fun WhatIfCalculator(recommendations: List<FitRecommendation>) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Что если?", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text(if (expanded) "в–І" else "в–ј")
+            Text(if (expanded) "▲" else "▼")
         }
         AnimatedVisibility(visible = expanded) {
             Card(modifier = Modifier.fillMaxWidth()) {
