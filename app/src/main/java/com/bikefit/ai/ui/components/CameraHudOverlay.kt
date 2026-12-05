@@ -34,10 +34,6 @@ import androidx.compose.ui.unit.dp
 import com.bikefit.ai.domain.analysis.CameraAngle
 import com.bikefit.ai.viewmodel.BikeFitUiState
 
-/**
- * HUD предпросмотра: статусы уровня телефона и захвата позы, плашка текущих углов,
- * подсказка о неверной стороне и адаптивная панель управления замером.
- */
 @Composable
 fun CameraHudOverlay(
     state: BikeFitUiState,
@@ -65,7 +61,6 @@ fun CameraHudOverlay(
     val importingVideo = state.importProgress != null
     val hudCadence = state.liveAngleStats?.cadenceRpm ?: state.cadenceRpm
     val steps = CameraAngle.FULL_FIT
-    // Левый и правый бок считаются одним шагом: трекер сам выбирает ближнюю сторону.
     val capturedSteps = steps.count { step ->
         if (step == CameraAngle.RIGHT_SIDE) {
             state.capturedAngles.any { angle -> CameraAngle.isSide(angle) }
@@ -82,7 +77,6 @@ fun CameraHudOverlay(
     } + 1
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // HUD с текущими углами: показываем только при захваченном трекере и валидных углах.
         if (angleHudVisible) {
             Surface(
                 modifier = Modifier
@@ -92,33 +86,16 @@ fun CameraHudOverlay(
                 color = Color(0x99000000)
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Text(
-                        text = "Колено: ${kneeDeg ?: 0}°",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    Text(
-                        text = "Бедро: ${hipDeg ?: 0}°",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    Text(
-                        text = "Спина: ${spineDeg ?: 0}°",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelLarge
-                    )
+                    Text(text = "Колено: ${kneeDeg ?: 0}°", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                    Text(text = "Бедро: ${hipDeg ?: 0}°", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                    Text(text = "Корпус: ${spineDeg ?: 0}°", color = Color.White, style = MaterialTheme.typography.labelLarge)
                     if (hudCadence != null && hudCadence > 0) {
-                        Text(
-                            text = "Каденс: $hudCadence об/мин",
-                            color = Color(0xFF00E676),
-                            style = MaterialTheme.typography.labelMedium
-                        )
+                        Text(text = "Каденс: $hudCadence об/мин", color = Color(0xFF00E676), style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
         }
 
-        // Компактная подсказка; полноценная верхняя шторка не перекрывает камеру.
         state.wrongSideHint?.let { hint ->
             Surface(
                 modifier = Modifier
@@ -128,208 +105,170 @@ fun CameraHudOverlay(
                 shape = RoundedCornerShape(12.dp),
                 color = Color(0xCCB71C1C)
             ) {
-                Text(
-                    text = hint,
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
+                Text(text = hint, color = Color.White, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
             }
         }
 
-        // Адаптивная нижняя панель: при замере скрываем необязательные настройки.
+        // Компактная плавающая панель (не перекрывает велосипед/педали).
         Surface(
             modifier = Modifier
                 .align(if (isLandscape) Alignment.CenterEnd else Alignment.BottomCenter)
-                .widthIn(max = if (isLandscape) 360.dp else 640.dp)
+                .widthIn(max = if (isLandscape) 320.dp else 760.dp)
                 .fillMaxWidth()
-                .heightIn(
-                    max = if (isLandscape) {
-                        (maxHeight - 16.dp).coerceAtLeast(120.dp)
-                    } else {
-                        (maxHeight * 0.48f).coerceIn(180.dp, 560.dp)
-                    }
-                )
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-            tonalElevation = 3.dp
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = Color.Black.copy(alpha = 0.45f),
+            tonalElevation = 0.dp
         ) {
             Column(
-                modifier = Modifier
-                    .padding(10.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (!captureActive && !importingVideo) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isLevelOk) Color(0xAA1B5E20) else Color(0xAAB71C1C)
-                        ) {
-                            Text(
-                                text = if (isLevelOk) "Уровень OK" else "Уровень ${"%.1f".format(state.currentTiltDegrees)}°",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                            )
-                        }
-                        Surface(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (personInFrame) Color(0xAA1B5E20) else Color(0xAAB71C1C)
-                        ) {
-                            Text(
-                                text = if (personInFrame) "В кадре" else "Встаньте в кадр",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                            )
-                        }
-                    }
-                }
-
-                if (!expressMode && !captureActive && !importingVideo) {
-                    Text(
-                        text = "Шаг $currentStep из ${steps.size} — Полный 3D-замер",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        steps.forEachIndexed { index, angle ->
-                            val captured = if (angle == CameraAngle.RIGHT_SIDE) {
-                                state.capturedAngles.any { a -> CameraAngle.isSide(a) }
-                            } else {
-                                angle in state.capturedAngles
-                            }
-                            val selected = if (angle == CameraAngle.RIGHT_SIDE) {
-                                CameraAngle.isSide(state.selectedAngle)
-                            } else {
-                                state.selectedAngle == angle
-                            }
-                            FilterChip(
-                                selected = selected,
-                                onClick = { onSelectAngle(angle) },
-                                label = { Text(if (captured) "${index + 1}. ${angle.label} ✓" else "${index + 1}. ${angle.label}") }
-                            )
-                        }
-                    }
-                    if (currentStep == 1 && !state.capturedAngles.any { angle -> CameraAngle.isSide(angle) }) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(shape = RoundedCornerShape(10.dp), color = if (isLevelOk) Color(0xAA1B5E20) else Color(0xAAB71C1C)) {
                         Text(
-                            text = "Встаньте любым удобным боком к камере — трекер сам определит сторону",
+                            text = if (isLevelOk) "Уровень OK" else "Уровень ${"%.1f".format(state.currentTiltDegrees)}°",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Surface(shape = RoundedCornerShape(10.dp), color = if (personInFrame) Color(0xAA1B5E20) else Color(0xAAB71C1C)) {
+                        Text(
+                            text = if (personInFrame) "В кадре" else "Нет человека",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    if (!expressMode) {
+                        Text(
+                            text = "Шаг $currentStep/${steps.size}",
+                            color = Color.White,
                             style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    if (captureActive) {
+                        Text(
+                            text = if (state.isCountingDown) "Старт ${state.prepSecondsLeft}с" else "Замер ${state.secondsLeft}с",
+                            color = Color(0xFF80D8FF),
+                            style = MaterialTheme.typography.labelMedium
                         )
                     }
                 }
 
-                if (!captureActive && !importingVideo) {
+                if (!expressMode && !captureActive && !importingVideo) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Подготовка", style = MaterialTheme.typography.labelSmall)
+                        steps.forEachIndexed { index, angle ->
+                            val captured = if (angle == CameraAngle.RIGHT_SIDE) {
+                                state.capturedAngles.any { a -> CameraAngle.isSide(a) }
+                            } else angle in state.capturedAngles
+                            val selected = if (angle == CameraAngle.RIGHT_SIDE) {
+                                CameraAngle.isSide(state.selectedAngle)
+                            } else state.selectedAngle == angle
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectAngle(angle) },
+                                label = { Text(if (captured) "${index + 1}.${angle.label} ✓" else "${index + 1}.${angle.label}", style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.height(30.dp)
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!captureActive && !importingVideo) {
                         listOf(0, 5, 10, 15).forEach { sec ->
                             FilterChip(
                                 selected = state.prepSeconds == sec,
                                 onClick = { onSetPrepSeconds(sec) },
                                 enabled = !state.isCountingDown && !state.isRecording,
-                                label = { Text("$sec с") }
+                                label = { Text("${sec}с", style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.height(30.dp)
                             )
                         }
                     }
-                }
-
-                if (captureActive) {
-                    Text(
-                        text = if (state.isCountingDown) {
-                            "Займите посадку: ${state.prepSecondsLeft} сек..."
-                        } else {
-                            "Крутите педали: ${state.secondsLeft} сек..."
-                        },
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.titleMedium
+                    FilterChip(
+                        selected = showAngles,
+                        onClick = onToggleAngles,
+                        label = { Text("Углы", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.height(30.dp)
                     )
-                }
-
-                if (!importingVideo) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        FilterChip(
-                            selected = showAngles,
-                            onClick = onToggleAngles,
-                            label = { Text("Углы") }
-                        )
-                        OutlinedButton(
-                            onClick = onResetLiveStats,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text("Сброс ▲/▼", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                }
-
-                if (importingVideo) {
-                    Text(
-                        text = "Анализ видео: ${((state.importProgress ?: 0f) * 100).toInt()}%",
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-
-                if (!captureActive && !importingVideo) {
-                    Button(
-                        onClick = {
-                            if (!onStart()) {
-                                Toast.makeText(
-                                    context,
-                                    "Замер не запущен: встаньте в кадр целиком, выровняйте телефон или проверьте лимит замеров",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        },
-                        enabled = isLevelOk && personInFrame,
-                        modifier = Modifier.fillMaxWidth().height(40.dp)
-                    ) { Text("Начать замер (10 сек)") }
+                    OutlinedButton(
+                        onClick = onResetLiveStats,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) { Text("Сброс", style = MaterialTheme.typography.labelSmall) }
                 }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (!importingVideo) {
+                    if (!captureActive && !importingVideo) {
+                        Button(
+                            onClick = {
+                                if (!onStart()) {
+                                    Toast.makeText(context, "Проверьте уровень телефона и что человек в кадре", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            enabled = isLevelOk && personInFrame,
+                            modifier = Modifier.weight(1f).height(42.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) { Text("Начать замер", style = MaterialTheme.typography.labelMedium) }
+                    } else {
+                        OutlinedButton(
+                            onClick = onStop,
+                            modifier = Modifier.weight(1f).height(42.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) { Text(if (captureActive) "Стоп" else "Назад") }
+                    }
+
+                    if (!importingVideo && !captureActive) {
                         OutlinedButton(
                             onClick = onPickVideo,
-                            enabled = !captureActive,
-                            modifier = Modifier.weight(1f)
-                        ) { Text(if (isLandscape) "Видео" else "Из галереи") }
+                            modifier = Modifier.height(42.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) { Text("Из галереи", style = MaterialTheme.typography.labelSmall) }
                     }
-                    OutlinedButton(onClick = onStop, modifier = Modifier.weight(1f)) {
-                        Text(if (captureActive) "Стоп" else "Назад")
-                    }
+
+                    OutlinedButton(
+                        onClick = onStop,
+                        modifier = Modifier.height(42.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) { Text("Назад", style = MaterialTheme.typography.labelSmall) }
                 }
 
                 if (!expressMode && !captureActive && !importingVideo) {
                     Button(
                         onClick = onGenerateReport,
                         enabled = capturedSteps >= 3,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Рассчитать посадку (${capturedSteps}/3)")
-                    }
+                        modifier = Modifier.fillMaxWidth().height(36.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) { Text("Сформировать отчёт (${capturedSteps}/3)", style = MaterialTheme.typography.labelSmall) }
+                }
+
+                if (importingVideo) {
+                    Text(
+                        text = "Импорт видео: ${((state.importProgress ?: 0f) * 100).toInt()}%",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall
+                    )
                 }
             }
         }
