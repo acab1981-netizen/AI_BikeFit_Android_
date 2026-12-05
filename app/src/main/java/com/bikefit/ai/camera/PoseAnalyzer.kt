@@ -145,20 +145,11 @@ class PoseAnalyzer(
     }
 
     private fun handleSidePose(pose: Pose, timestampMs: Long, imgW: Int, imgH: Int) {
-        val sample = readSideSample(pose, currentAngle, timestampMs)
+        val left = readSideCandidate(pose, PoseTrackerEngine.Side.LEFT, timestampMs)
+        val right = readSideCandidate(pose, PoseTrackerEngine.Side.RIGHT, timestampMs)
         val wrongSideHint = if (!autoDetectSide) wrongSideHint(pose) else null
 
-        val tracked = if (sample == null) {
-            sideTracker.onFrameLost(timestampMs)
-        } else {
-            sideTracker.process(
-                frame = sample.frame,
-                confidence = sample.confidence,
-                timestampMs = timestampMs,
-                imageHeight = imgH
-            )
-        }
-
+        val tracked = sideTracker.processAuto(left, right, timestampMs, imgH)
         val poseOut = tracked.frame?.let { AnglePose.Side(it) }
         emit(poseOut, imgW, imgH, wrongSideHint, tracked)
     }
@@ -180,9 +171,8 @@ class PoseAnalyzer(
         val confidence: PoseConfidence
     )
 
-    private fun readSideSample(pose: Pose, angle: CameraAngle, timestampMs: Long): SideSample? {
-        val left = angle != CameraAngle.RIGHT_SIDE
-
+    private fun readSideCandidate(pose: Pose, side: PoseTrackerEngine.Side, timestampMs: Long): PoseTrackerEngine.SideCandidate? {
+        val left = side == PoseTrackerEngine.Side.LEFT
         fun lm(type: Int): PoseLandmark? = pose.getPoseLandmark(type)
 
         val shoulder = lm(if (left) PoseLandmark.LEFT_SHOULDER else PoseLandmark.RIGHT_SHOULDER) ?: return null
@@ -191,6 +181,9 @@ class PoseAnalyzer(
         val hip = lm(if (left) PoseLandmark.LEFT_HIP else PoseLandmark.RIGHT_HIP) ?: return null
         val knee = lm(if (left) PoseLandmark.LEFT_KNEE else PoseLandmark.RIGHT_KNEE) ?: return null
         val ankle = lm(if (left) PoseLandmark.LEFT_ANKLE else PoseLandmark.RIGHT_ANKLE) ?: return null
+        val nose = lm(PoseLandmark.NOSE)
+        val ear = lm(if (left) PoseLandmark.LEFT_EAR else PoseLandmark.RIGHT_EAR)
+        val headLm = listOfNotNull(ear, nose).maxByOrNull { it.inFrameLikelihood }
 
         val points = listOf(shoulder, elbow, wrist, hip, knee, ankle)
         if (points.any { !it.position.isFinite() }) return null
@@ -202,7 +195,8 @@ class PoseAnalyzer(
             wrist = wrist.position.toPointF(),
             hip = hip.position.toPointF(),
             knee = knee.position.toPointF(),
-            ankle = ankle.position.toPointF()
+            ankle = ankle.position.toPointF(),
+            head = headLm?.position?.toPointF()
         )
         val confidence = PoseConfidence(
             shoulder = shoulder.inFrameLikelihood,
@@ -210,9 +204,33 @@ class PoseAnalyzer(
             wrist = wrist.inFrameLikelihood,
             hip = hip.inFrameLikelihood,
             knee = knee.inFrameLikelihood,
-            ankle = ankle.inFrameLikelihood
+            ankle = ankle.inFrameLikelihood,
+            head = headLm?.inFrameLikelihood ?: 0f
         )
-        return SideSample(frame, confidence)
+        val avgLikelihood = listOf(
+            shoulder.inFrameLikelihood,
+            hip.inFrameLikelihood,
+            knee.inFrameLikelihood,
+            ankle.inFrameLikelihood
+        ).average().toFloat()
+        val depthZ = listOf(shoulder, hip, knee, ankle).map { it.position3D.z }.average().toFloat()
+        val headFacesCamera = isHeadFacingCamera(pose, side)
+        return PoseTrackerEngine.SideCandidate(side, frame, confidence, avgLikelihood, depthZ, headFacesCamera)
+    }
+
+    private fun isHeadFacingCamera(pose: Pose, side: PoseTrackerEngine.Side): Boolean {
+        val nose = pose.getPoseLandmark(PoseLandmark.NOSE)?.position ?: return false
+        val leftEar = pose.getPoseLandmark(PoseLandmark.LEFT_EAR)?.position
+        val rightEar = pose.getPoseLandmark(PoseLandmark.RIGHT_EAR)?.position
+        val earX = when {
+            leftEar != null && rightEar != null -> (leftEar.x + rightEar.x) / 2f
+            leftEar != null -> leftEar.x
+            rightEar != null -> rightEar.x
+            else -> return false
+        }
+        // If nose is to the right of ears, rider faces camera's right side (RIGHT side is closer).
+        // If nose is to the left of ears, rider faces camera's left side (LEFT side is closer).
+        return if (side == PoseTrackerEngine.Side.RIGHT) nose.x > earX else nose.x < earX
     }
 
     /** Hint when camera shows the opposite side. */

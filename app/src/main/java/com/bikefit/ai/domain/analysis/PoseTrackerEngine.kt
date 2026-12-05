@@ -8,13 +8,19 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 class PoseTrackerEngine {
+    enum class Side { LEFT, RIGHT }
+
     companion object {
-        const val ACQUISITION_CONFIDENCE = 0.65f
+        const val ACQUISITION_CONFIDENCE = 0.78f
         const val LOCKED_CONFIDENCE = 0.45f
         private const val GRACE_PERIOD_MS = 400L
         private const val MIN_ACQUISITION_FRAMES = 5
         private const val MIN_ACQUISITION_MOTION_TORSO_RATIO = 0.08f
+        private const val SIDE_DEPTH_MARGIN = 0.05f
     }
+
+    var lockedSide: Side? = null
+        private set
 
     private var state: TrackerState = TrackerState.ACQUISITION
     private var lastValidFrame: FramePose? = null
@@ -28,6 +34,68 @@ class PoseTrackerEngine {
         lastValidTimeMs = 0L
         isGraceFrame = false
         history.clear()
+        lockedSide = null
+    }
+
+    data class SideCandidate(
+        val side: Side,
+        val frame: FramePose,
+        val confidence: PoseConfidence,
+        val avgLikelihood: Float,
+        val depthZ: Float,
+        val headFacesCamera: Boolean
+    )
+
+    fun processAuto(
+        left: SideCandidate?,
+        right: SideCandidate?,
+        timestampMs: Long,
+        imageHeight: Int
+    ): TrackedSidePose {
+        val chosenSide = when {
+            lockedSide == Side.LEFT -> Side.LEFT
+            lockedSide == Side.RIGHT -> Side.RIGHT
+            else -> chooseAcquisitionSide(left, right)
+        }
+        val chosen = when (chosenSide) {
+            Side.LEFT -> left
+            Side.RIGHT -> right
+            null -> null
+        }
+        val result = if (chosen == null) {
+            val dummy = FramePose(timestampMs, android.graphics.PointF(), android.graphics.PointF(), android.graphics.PointF(), android.graphics.PointF(), android.graphics.PointF(), android.graphics.PointF())
+            onFrameLost(timestampMs)
+        } else {
+            val r = process(chosen.frame, chosen.confidence, timestampMs, imageHeight)
+            if (r.isLocked && lockedSide == null) {
+                lockedSide = chosenSide
+            }
+            if (!r.isLocked && r.state == TrackerState.ACQUISITION) {
+                // keep searching side until lock
+                lockedSide = null
+            }
+            r
+        }
+        return result
+    }
+
+    private fun chooseAcquisitionSide(left: SideCandidate?, right: SideCandidate?): Side? {
+        val lOk = left != null && left.avgLikelihood >= ACQUISITION_CONFIDENCE
+        val rOk = right != null && right.avgLikelihood >= ACQUISITION_CONFIDENCE
+        if (!lOk && !rOk) return if ((left?.avgLikelihood ?: -1f) >= (right?.avgLikelihood ?: -1f)) left?.side else right?.side
+        if (lOk && !rOk) return Side.LEFT
+        if (!lOk && rOk) return Side.RIGHT
+        val l = left!!
+        val r = right!!
+        // Prefer head direction cue when available
+        if (l.headFacesCamera != r.headFacesCamera) return if (l.headFacesCamera) Side.LEFT else Side.RIGHT
+        // Prefer closer depth (smaller z is closer in ML Kit); if NaN, ignore
+        val lz = l.depthZ
+        val rz = r.depthZ
+        if (!lz.isNaN() && !rz.isNaN() && kotlin.math.abs(lz - rz) > SIDE_DEPTH_MARGIN) {
+            return if (lz < rz) Side.LEFT else Side.RIGHT
+        }
+        return if (l.avgLikelihood >= r.avgLikelihood) Side.LEFT else Side.RIGHT
     }
 
     fun process(
@@ -40,6 +108,7 @@ class PoseTrackerEngine {
         // Grace period check
         if (state == TrackerState.LOCKED && lastValidTimeMs > 0 && currentTime - lastValidTimeMs > GRACE_PERIOD_MS) {
             state = TrackerState.LOST
+            lockedSide = null
             isGraceFrame = true
             return TrackedSidePose(frame, TrackerState.LOST, false, true, currentTime)
         }
@@ -85,6 +154,11 @@ class PoseTrackerEngine {
             }
         } else if (state == TrackerState.LOST) {
             state = TrackerState.ACQUISITION
+            lockedSide = null
+        }
+        if (state != TrackerState.LOCKED) {
+            // side may be re-selected during acquisition
+            if (state == TrackerState.ACQUISITION) lockedSide = null
         }
 
         return TrackedSidePose(frame, state, state == TrackerState.LOCKED, isGraceFrame, currentTime)

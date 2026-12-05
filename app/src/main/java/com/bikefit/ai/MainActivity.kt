@@ -21,6 +21,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -492,6 +493,7 @@ fun MainScreen(
                     onGenerateReport = onGenerateReport,
                     onStart = onStartMeasurement,
                     onSetPrepSeconds = { viewModel.setPrepSeconds(it) },
+                    onResetLiveStats = viewModel::resetLiveStats,
                     expressMode = expressMode,
                     onStop = {
                         screen = if (expressMode) AppScreen.EXPRESS_INPUT else AppScreen.INPUT
@@ -887,6 +889,7 @@ fun CameraAndAnalysisScreen(
     onStart: () -> Boolean,
     onStop: () -> Unit,
     onSetPrepSeconds: (Int) -> Unit = {},
+    onResetLiveStats: () -> Unit = {},
     expressMode: Boolean = false
 ) {
     val context = LocalContext.current
@@ -898,7 +901,7 @@ fun CameraAndAnalysisScreen(
     val kneeDeg = livePose?.let { AngleCalculator.calculateAngle(it.hip, it.knee, it.ankle) }
     val hipDeg = livePose?.let { AngleCalculator.calculateAngle(it.shoulder, it.hip, it.knee) }
     val spineDeg = livePose?.let { AngleCalculator.calculateTorsoAngle(it.hip, it.shoulder) }
-    var showAngles by remember { mutableStateOf(false) }
+    var showAngles by remember { mutableStateOf(true) }
     BoxWithConstraints(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
         // Авто-адаптация под ориентацию/размер: в ландшафте панель действий уходит на бок.
         val isLandscape = maxWidth > maxHeight
@@ -1082,12 +1085,18 @@ fun CameraAndAnalysisScreen(
                 }
 
                 if (!importingVideo) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                FilterChip(
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FilterChip(
                             selected = showAngles,
                             onClick = { showAngles = !showAngles },
                             label = { Text("Углы") }
                         )
+                        OutlinedButton(
+                            onClick = onResetLiveStats,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text("Сброс ▲/▼", style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                 }
 

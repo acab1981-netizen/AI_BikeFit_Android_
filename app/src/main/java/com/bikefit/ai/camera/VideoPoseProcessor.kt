@@ -101,12 +101,9 @@ class VideoPoseProcessor(private val context: Context) {
 
                             when (angle) {
                                 CameraAngle.RIGHT_SIDE, CameraAngle.LEFT_SIDE -> {
-                                    val sample = readSideSample(pose, angle, timestampMs)
-                                    val tracked = if (sample == null) {
-                                        sideTracker.onFrameLost(timestampMs)
-                                    } else {
-                                        sideTracker.process(sample.frame, sample.confidence, timestampMs, frameH)
-                                    }
+                                    val left = readSideCandidate(pose, PoseTrackerEngine.Side.LEFT, timestampMs)
+                                    val right = readSideCandidate(pose, PoseTrackerEngine.Side.RIGHT, timestampMs)
+                                    val tracked = sideTracker.processAuto(left, right, timestampMs, frameH)
                                     // Only LOCKED frames are used for cycle detection.
                                     if (tracked.isLocked && !tracked.isGraceFrame && tracked.frame != null) {
                                         frames.add(AnglePose.Side(tracked.frame))
@@ -195,8 +192,8 @@ class VideoPoseProcessor(private val context: Context) {
         val confidence: PoseConfidence
     )
 
-    private fun readSideSample(pose: Pose, angle: CameraAngle, timestampMs: Long): SideSample? {
-        val left = angle != CameraAngle.RIGHT_SIDE
+    private fun readSideCandidate(pose: Pose, side: PoseTrackerEngine.Side, timestampMs: Long): PoseTrackerEngine.SideCandidate? {
+        val left = side == PoseTrackerEngine.Side.LEFT
         fun lm(type: Int): PoseLandmark? = pose.getPoseLandmark(type)
         val shoulder = lm(if (left) PoseLandmark.LEFT_SHOULDER else PoseLandmark.RIGHT_SHOULDER) ?: return null
         val elbow = lm(if (left) PoseLandmark.LEFT_ELBOW else PoseLandmark.RIGHT_ELBOW) ?: return null
@@ -204,6 +201,9 @@ class VideoPoseProcessor(private val context: Context) {
         val hip = lm(if (left) PoseLandmark.LEFT_HIP else PoseLandmark.RIGHT_HIP) ?: return null
         val knee = lm(if (left) PoseLandmark.LEFT_KNEE else PoseLandmark.RIGHT_KNEE) ?: return null
         val ankle = lm(if (left) PoseLandmark.LEFT_ANKLE else PoseLandmark.RIGHT_ANKLE) ?: return null
+        val nose = lm(PoseLandmark.NOSE)
+        val ear = lm(if (left) PoseLandmark.LEFT_EAR else PoseLandmark.RIGHT_EAR)
+        val headLm = listOfNotNull(ear, nose).maxByOrNull { it.inFrameLikelihood }
 
         val points = listOf(shoulder, elbow, wrist, hip, knee, ankle)
         if (points.any { !it.position.isFinite() }) return null
@@ -215,7 +215,8 @@ class VideoPoseProcessor(private val context: Context) {
             wrist = wrist.position.toPointF(),
             hip = hip.position.toPointF(),
             knee = knee.position.toPointF(),
-            ankle = ankle.position.toPointF()
+            ankle = ankle.position.toPointF(),
+            head = headLm?.position?.toPointF()
         )
         val confidence = PoseConfidence(
             shoulder = shoulder.inFrameLikelihood,
@@ -223,9 +224,31 @@ class VideoPoseProcessor(private val context: Context) {
             wrist = wrist.inFrameLikelihood,
             hip = hip.inFrameLikelihood,
             knee = knee.inFrameLikelihood,
-            ankle = ankle.inFrameLikelihood
+            ankle = ankle.inFrameLikelihood,
+            head = headLm?.inFrameLikelihood ?: 0f
         )
-        return SideSample(frame, confidence)
+        val avgLikelihood = listOf(
+            shoulder.inFrameLikelihood,
+            hip.inFrameLikelihood,
+            knee.inFrameLikelihood,
+            ankle.inFrameLikelihood
+        ).average().toFloat()
+        val depthZ = listOf(shoulder, hip, knee, ankle).map { it.position3D.z }.average().toFloat()
+        val headFacesCamera = isHeadFacingCamera(pose, side)
+        return PoseTrackerEngine.SideCandidate(side, frame, confidence, avgLikelihood, depthZ, headFacesCamera)
+    }
+
+    private fun isHeadFacingCamera(pose: Pose, side: PoseTrackerEngine.Side): Boolean {
+        val nose = pose.getPoseLandmark(PoseLandmark.NOSE)?.position ?: return false
+        val leftEar = pose.getPoseLandmark(PoseLandmark.LEFT_EAR)?.position
+        val rightEar = pose.getPoseLandmark(PoseLandmark.RIGHT_EAR)?.position
+        val earX = when {
+            leftEar != null && rightEar != null -> (leftEar.x + rightEar.x) / 2f
+            leftEar != null -> leftEar.x
+            rightEar != null -> rightEar.x
+            else -> return false
+        }
+        return if (side == PoseTrackerEngine.Side.RIGHT) nose.x > earX else nose.x < earX
     }
 
     private fun wrongSideHintFor(pose: Pose, angle: CameraAngle): String? {

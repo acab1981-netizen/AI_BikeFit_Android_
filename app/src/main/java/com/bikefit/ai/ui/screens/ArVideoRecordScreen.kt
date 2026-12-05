@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -214,12 +215,18 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         FilterChip(
                             selected = showAngles,
                             onClick = { showAngles = !showAngles },
                             label = { Text("Углы") }
                         )
+                        OutlinedButton(
+                            onClick = { /* reset handled by recorder state via cycle detector in future */ },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text("Сброс ▲/▼", style = MaterialTheme.typography.labelSmall)
+                        }
                     }
 
                     if (!permissionsGranted) {

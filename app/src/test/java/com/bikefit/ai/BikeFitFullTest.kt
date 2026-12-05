@@ -124,6 +124,66 @@ class BikeFitFullTest {
         assertNotNull("Should calculate live angle stats", stats)
     }
 
+    @Test
+    fun testAutoSideSelectionPrefersCloserRightSide() {
+        engine.reset()
+        val leftBase = makeCandidate(PoseTrackerEngine.Side.LEFT, avg = 0.90f, z = 0.20f, faces = false, frameOffsetX = -40f)
+        val rightBase = makeCandidate(PoseTrackerEngine.Side.RIGHT, avg = 0.95f, z = -0.10f, faces = true, frameOffsetX = 40f)
+
+        var lastState = TrackerState.ACQUISITION
+        repeat(6) { i ->
+            val l = leftBase.copy(frame = cyclistPoseForSide(frame = i, xOffset = -40f), confidence = validConfidence)
+            val r = rightBase.copy(frame = cyclistPoseForSide(frame = i, xOffset = 40f), confidence = validConfidence)
+            val result = engine.processAuto(l, r, (i + 1).toLong(), 1000)
+            lastState = result.state
+        }
+        assertEquals(PoseTrackerEngine.Side.RIGHT, engine.lockedSide)
+        assertEquals(TrackerState.LOCKED, lastState)
+    }
+
+    @Test
+    fun testAutoSideSelectionPrefersLeftWhenLeftCloser() {
+        engine.reset()
+        val leftBase = makeCandidate(PoseTrackerEngine.Side.LEFT, avg = 0.96f, z = -0.10f, faces = true, frameOffsetX = -40f)
+        val rightBase = makeCandidate(PoseTrackerEngine.Side.RIGHT, avg = 0.90f, z = 0.20f, faces = false, frameOffsetX = 40f)
+
+        var lastState = TrackerState.ACQUISITION
+        repeat(6) { i ->
+            val l = leftBase.copy(frame = cyclistPoseForSide(frame = i, xOffset = -40f), confidence = validConfidence)
+            val r = rightBase.copy(frame = cyclistPoseForSide(frame = i, xOffset = 40f), confidence = validConfidence)
+            val result = engine.processAuto(l, r, (i + 1).toLong(), 1000)
+            lastState = result.state
+        }
+        assertEquals(PoseTrackerEngine.Side.LEFT, engine.lockedSide)
+        assertEquals(TrackerState.LOCKED, lastState)
+    }
+
+    private fun makeCandidate(
+        side: PoseTrackerEngine.Side,
+        avg: Float,
+        z: Float,
+        faces: Boolean,
+        frameOffsetX: Float
+    ): PoseTrackerEngine.SideCandidate {
+        val frame = cyclistPoseForSide(0, frameOffsetX)
+        return PoseTrackerEngine.SideCandidate(side, frame, validConfidence, avg, z, faces)
+    }
+
+    private fun cyclistPoseForSide(frame: Int, xOffset: Float): FramePose {
+        val p = createCyclistPose(frame)
+        fun shift(pt: PointF) = PointF(pt.x + xOffset, pt.y)
+        return FramePose(
+            timestampMs = p.timestampMs,
+            shoulder = shift(p.shoulder),
+            elbow = shift(p.elbow),
+            wrist = shift(p.wrist),
+            hip = shift(p.hip),
+            knee = shift(p.knee),
+            ankle = shift(p.ankle),
+            head = p.head?.let { shift(it) }
+        )
+    }
+
     /**
      * Реалистичная поза велосипедиста (вид сбоку) с головой над плечом и
      * анатомически правдоподобными пропорциями/углами.
