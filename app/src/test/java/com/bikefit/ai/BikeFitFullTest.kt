@@ -139,24 +139,24 @@ class BikeFitFullTest {
     }
 
     @Test
-    fun testGracePeriodExpiresAfter400ms() {
+    fun testGracePeriodExpiresAfter900ms() {
         engine.reset()
         repeat(5) { i ->
             engine.process(createCyclistPose(frame = i), validConfidence, (i + 1).toLong(), 1000)
         }
 
-        // +200 мс после последнего валидного кадра: кадр внутри grace window отбрасывается.
-        val graceFrame = engine.process(createMockPose(isLost = true), validConfidence, 205L, 1000)
+        // +500 мс после последнего валидного кадра: всё ещё в grace window.
+        val graceFrame = engine.process(createMockPose(isLost = true), validConfidence, 505L, 1000)
         assertTrue(graceFrame.isGraceFrame)
         assertTrue(graceFrame.isLocked)
         assertEquals(TrackerState.LOCKED, graceFrame.getCurrentState())
 
-        // +450 мс: grace period истёк — трекер теряет захват и возвращается в ACQUISITION.
-        val expiredFrame = engine.process(createMockPose(isLost = true), validConfidence, 455L, 1000)
+        // +950 мс: grace period истёк — трекер теряет lock и переходит в LOST.
+        val expiredFrame = engine.process(createMockPose(isLost = true), validConfidence, 955L, 1000)
         assertEquals(TrackerState.LOST, expiredFrame.getCurrentState())
         assertFalse(expiredFrame.isLocked)
 
-        val reacquired = engine.process(createCyclistPose(frame = 0), validConfidence, 1000L, 1000)
+        val reacquired = engine.process(createCyclistPose(frame = 0), validConfidence, 2000L, 1000)
         assertEquals(TrackerState.ACQUISITION, reacquired.getCurrentState())
         assertFalse(reacquired.isLocked)
     }
@@ -762,6 +762,7 @@ class BikeFitFullTest {
 
     private var initialSetupCounter = 0
 }
+
 
 
 

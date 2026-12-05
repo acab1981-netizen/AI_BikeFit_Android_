@@ -302,7 +302,7 @@ fun CameraHudOverlay(
                             }
                         },
                         enabled = isLevelOk && personInFrame,
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                        modifier = Modifier.fillMaxWidth().height(40.dp)
                     ) { Text("Начать замер (10 сек)") }
                 }
 

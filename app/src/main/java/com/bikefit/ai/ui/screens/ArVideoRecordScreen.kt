@@ -145,6 +145,7 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
         val tiltDeviation = TiltSensor.deviationFromVertical(tiltDegrees)
     val isLevelOk = TiltSensor.isLevel(tiltDegrees)
     var showAngles by remember { mutableStateOf(true) }
+    var exposureLabel by remember { mutableStateOf("EV 0") }
     LaunchedEffect(showAngles) { recorder.showAngles = showAngles }
 
     Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
@@ -219,87 +220,112 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .navigationBarsPadding(),
-                color = Color(0xCC121619)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                color = Color.Black.copy(alpha = 0.45f),
+                shape = MaterialTheme.shapes.large
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                                        if (!isRecording && countdown == 0) {
-                        Text("Задержка старта", color = Color.White, style = MaterialTheme.typography.labelLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!isRecording && countdown == 0) {
                             listOf(0, 5, 10, 15).forEach { seconds ->
                                 FilterChip(
                                     selected = prepSeconds == seconds,
                                     onClick = { prepSeconds = seconds },
-                                    label = { Text("$seconds с") }
+                                    label = { Text("${seconds}с", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.height(32.dp)
                                 )
                             }
+                        } else {
+                            Text(
+                                text = if (isRecording) "Запись..." else "Старт: $countdown",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium
+                            )
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         FilterChip(
                             selected = showAngles,
                             onClick = { showAngles = !showAngles },
-                            label = { Text("Углы") }
+                            label = { Text("Углы", style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.height(32.dp)
                         )
                         OutlinedButton(
                             onClick = { recorder.resetTracking() },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text("Сброс", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) { Text("Сброс", style = MaterialTheme.typography.labelSmall) }
+                        OutlinedButton(
+                            onClick = {
+                                val idx = recorder.toggleExposureBoost()
+                                exposureLabel = "EV ${if (idx > 0) "+$idx" else "$idx"}"
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) { Text(exposureLabel, style = MaterialTheme.typography.labelSmall) }
 
-                    if (!permissionsGranted) {
-                        Button(onClick = { permissionLauncher.launch(requiredPermissions) }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Дать доступ к камере")
-                        }
-                    }
-
-                    Button(
-                        modifier = Modifier.fillMaxWidth().height(56.dp),
-                        enabled = permissionsGranted && isLevelOk && countdown == 0,
-                        onClick = {
-                            if (isRecording) {
-                                recorder.stopRecording()
-                                isRecording = false
-                            } else {
-                                errorMessage = null
-                                countdownJob = scope.launch {
-                                    recorder.resetTracking()
-                                    voice.speakPreparation()
-                                    if (prepSeconds > 0) {
-                                        for (left in prepSeconds downTo 1) {
-                                            countdown = left
-                                            delay(1000)
-                                            if (left == 3 || (prepSeconds <= 3 && left == 1)) {
-                                                voice.speakCountdown()
+                        Button(
+                            modifier = Modifier.weight(1f).height(40.dp),
+                            enabled = permissionsGranted && isLevelOk && countdown == 0,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            onClick = {
+                                if (isRecording) {
+                                    recorder.stopRecording()
+                                    isRecording = false
+                                } else {
+                                    errorMessage = null
+                                    countdownJob = scope.launch {
+                                        recorder.resetTracking()
+                                        voice.speakPreparation()
+                                        if (prepSeconds > 0) {
+                                            for (left in prepSeconds downTo 1) {
+                                                countdown = left
+                                                delay(1000)
+                                                if (left == 3 || (prepSeconds <= 3 && left == 1)) {
+                                                    voice.speakCountdown()
+                                                }
                                             }
+                                            countdown = 0
                                         }
-                                        countdown = 0
+                                        recorder.startRecording()
                                     }
-                                    recorder.startRecording()
                                 }
                             }
+                        ) {
+                            Text(if (isRecording) "Стоп" else "Запись", fontWeight = FontWeight.Bold)
                         }
-                    ) {
-                        Text(if (isRecording) "Остановить запись" else "Начать запись", fontWeight = FontWeight.Bold)
+
+                        OutlinedButton(
+                            onClick = {
+                                countdownJob?.cancel()
+                                countdown = 0
+                                if (isRecording) recorder.stopRecording()
+                                onBack()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(40.dp)
+                        ) { Text("Назад", style = MaterialTheme.typography.labelSmall) }
                     }
 
-                    OutlinedButton(
-                        onClick = {
-                            countdownJob?.cancel()
-                            countdown = 0
-                            if (isRecording) recorder.stopRecording()
-                            onBack()
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Назад") }
-
-                    errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    errorMessage?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (!permissionsGranted) {
+                        Text("Нужен доступ к камере", color = Color(0xFFFFCC80), style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
         }

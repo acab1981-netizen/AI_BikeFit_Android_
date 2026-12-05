@@ -22,6 +22,7 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.effects.OverlayEffect
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
@@ -53,7 +54,12 @@ class ArVideoRecorder(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val recorder: Recorder = Recorder.Builder()
-        .setQualitySelector(QualitySelector.from(Quality.HD))
+        .setQualitySelector(
+            QualitySelector.from(
+                Quality.HD,
+                FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
+            )
+        )
         .build()
     private val videoCapture: VideoCapture<Recorder> = VideoCapture.withOutput(recorder)
     private val overlayEffect = OverlayEffect(
@@ -64,6 +70,7 @@ class ArVideoRecorder(
 
     private var poseAnalyzer: PoseAnalyzer? = null
     private var cameraProvider: ProcessCameraProvider? = null
+    private var camera: androidx.camera.core.Camera? = null
     private var activeRecording: Recording? = null
     private var boundPreviewView: PreviewView? = null
 
@@ -172,6 +179,27 @@ class ArVideoRecorder(
         latestAngle = selectedAngle
     }
 
+    fun toggleExposureBoost(): Int {
+        val cam = camera ?: return 0
+        val exposure = cam.cameraInfo.exposureState
+        if (!exposure.isExposureCompensationSupported) return 0
+        val range = exposure.exposureCompensationRange
+        val current = exposure.exposureCompensationIndex
+        val target = when {
+            current < 1 && range.contains(1) -> 1
+            current < 2 && range.contains(2) -> 2
+            else -> 0
+        }
+        cam.cameraControl.setExposureCompensationIndex(target)
+        return target
+    }
+
+    fun exposureLabel(): String {
+        val cam = camera ?: return "EV 0"
+        val idx = cam.cameraInfo.exposureState.exposureCompensationIndex
+        return "EV ${if (idx > 0) "+$idx" else "$idx"}"
+    }
+
     private fun bindUseCases(provider: ProcessCameraProvider, previewView: PreviewView) {
         val preview = Preview.Builder().build().apply {
             setSurfaceProvider(previewView.surfaceProvider)
@@ -216,7 +244,7 @@ class ArVideoRecorder(
         val useCaseGroup = builder.build()
 
         provider.unbindAll()
-        provider.bindToLifecycle(
+        camera = provider.bindToLifecycle(
             lifecycleOwner,
             CameraSelector.DEFAULT_BACK_CAMERA,
             useCaseGroup

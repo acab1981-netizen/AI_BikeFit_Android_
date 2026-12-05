@@ -14,7 +14,7 @@ class PoseTrackerEngine {
         const val ACQUISITION_CONFIDENCE = 0.55f
         const val LOCKED_CONFIDENCE = 0.50f
         const val CORE_TORSO_CONFIDENCE = 0.55f
-        private const val GRACE_PERIOD_MS = 400L
+        private const val GRACE_PERIOD_MS = 900L
         private const val MIN_ACQUISITION_FRAMES = 5
         private const val MIN_ACQUISITION_MOTION_TORSO_RATIO = 0.08f
         private const val MIN_SIDE_ANKLE_RANGE_TORSO_RATIO = 0.06f
@@ -314,10 +314,11 @@ class PoseTrackerEngine {
 
         if (!passesAnatomyAndSilhouette(frame, confidence, imageHeight, LOCKED_CONFIDENCE, cameraAngle)) return false
 
-        // Bone rigidity +/-30% vs previous
+        // Bone rigidity vs previous (shin tighter to prevent front-wheel jumps)
         lastValidFrame?.let { prev ->
             val tolerance = if (CameraAngle.isSide(cameraAngle)) 0.30f else 0.45f
-            if (!checkBoneRigidity(prev, frame, tolerance)) return false
+            val shinTolerance = if (CameraAngle.isSide(cameraAngle)) 0.22f else 0.45f
+            if (!checkBoneRigidity(prev, frame, tolerance, shinTolerance)) return false
         }
 
         return true
@@ -387,6 +388,21 @@ class PoseTrackerEngine {
         val minScale = if (CameraAngle.isSide(cameraAngle)) SIDE_MIN_SILHOUETTE else FRONT_REAR_MIN_SILHOUETTE
         val maxScale = if (CameraAngle.isSide(cameraAngle)) SIDE_MAX_SILHOUETTE else FRONT_REAR_MAX_SILHOUETTE
         if (ratio !in minScale..maxScale) return false
+
+        // Anti-front-wheel / handlebar clamp (SIDE): reject impossible forward jumps.
+        if (CameraAngle.isSide(cameraAngle)) {
+            val headX = frame.head?.x
+            val dir = when {
+                headX != null && headX >= hip.x -> 1f
+                headX != null -> -1f
+                shoulder.x >= hip.x -> 1f
+                else -> -1f
+            }
+            val ankleAheadOfKnee = (ankle.x - knee.x) * dir
+            if (ankleAheadOfKnee > 0.45f * shin) return false
+            val shoulderForward = (shoulder.x - hip.x) * dir
+            if (shoulderForward > torso * 0.95f && shoulder.y > hip.y - torso * 0.35f) return false
+        }
 
         return true
     }
@@ -557,14 +573,14 @@ class PoseTrackerEngine {
         return maxShift >= minShift && (ankleRangeOk || kneeRangeOk)
     }
 
-    private fun checkBoneRigidity(prev: FramePose, curr: FramePose, tolerance: Float): Boolean {
+    private fun checkBoneRigidity(prev: FramePose, curr: FramePose, tolerance: Float, shinTolerance: Float = tolerance): Boolean {
         val prevThigh = dist(prev.hip, prev.knee)
         val currThigh = dist(curr.hip, curr.knee)
         if (prevThigh > 0.001f && abs(currThigh - prevThigh) / prevThigh > tolerance) return false
 
         val prevShin = dist(prev.knee, prev.ankle)
         val currShin = dist(curr.knee, curr.ankle)
-        if (prevShin > 0.001f && abs(currShin - prevShin) / prevShin > tolerance) return false
+        if (prevShin > 0.001f && abs(currShin - prevShin) / prevShin > shinTolerance) return false
 
         val prevTorso = dist(prev.shoulder, prev.hip)
         val currTorso = dist(curr.shoulder, curr.hip)

@@ -1,4 +1,4 @@
-package com.bikefit.ai.report
+﻿package com.bikefit.ai.report
 
 import android.content.Context
 import android.content.Intent
@@ -128,11 +128,15 @@ class ReportExporter(private val context: Context) {
         ).joinToString(" | ")
         if (frameText.isNotEmpty()) line(frameText, bodyPaint)
         line("Угол выноса: ${profile.stemAngleDeg}°", bodyPaint)
+                val effectiveCadence = cadenceRpm ?: recommendations.firstNotNullOfOrNull { rec ->
+            val source = "${rec.title} ${rec.advice} ${rec.targetRange}"
+            Regex("""(\d{2,3})\s*об/мин""").find(source)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }
         val cadenceText = when {
-            cadenceRpm == null -> "Каденс во время замера: не определён"
-            cadenceRpm < 65 -> "Каденс во время замера: $cadenceRpm об/мин (низкий — колено разгибается сильнее)"
-            cadenceRpm > 110 -> "Каденс во время замера: $cadenceRpm об/мин (высокий — колено не успевает разгибаться)"
-            else -> "Каденс во время замера: $cadenceRpm об/мин (норма 65–110)"
+            effectiveCadence == null || effectiveCadence <= 0 -> "Каденс во время замера: не определён"
+            effectiveCadence < 65 -> "Каденс во время замера: $effectiveCadence об/мин (низкий — желательно прибавить нагрузку)"
+            effectiveCadence > 110 -> "Каденс во время замера: $effectiveCadence об/мин (высокий — можно на ступень тяжелее)"
+            else -> "Каденс во время замера: $effectiveCadence об/мин (норма 65–110)"
         }
         line(cadenceText, bodyPaint)
         y += 10f
@@ -293,3 +297,4 @@ class ReportExporter(private val context: Context) {
         }
     }
 }
+
