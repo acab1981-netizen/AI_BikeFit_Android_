@@ -64,6 +64,22 @@ fun CameraHudOverlay(
     val captureActive = state.isCountingDown || state.isRecording
     val importingVideo = state.importProgress != null
     val hudCadence = state.liveAngleStats?.cadenceRpm ?: state.cadenceRpm
+    val steps = CameraAngle.FULL_FIT
+    // Левый и правый бок считаются одним шагом: трекер сам выбирает ближнюю сторону.
+    val capturedSteps = steps.count { step ->
+        if (step == CameraAngle.RIGHT_SIDE) {
+            state.capturedAngles.any { angle -> CameraAngle.isSide(angle) }
+        } else {
+            step in state.capturedAngles
+        }
+    }
+    val currentStep = steps.indexOfFirst { step ->
+        if (step == CameraAngle.RIGHT_SIDE) {
+            CameraAngle.isSide(state.selectedAngle)
+        } else {
+            step == state.selectedAngle
+        }
+    } + 1
 
     Box(modifier = Modifier.fillMaxSize()) {
         // HUD с текущими углами: показываем только при захваченном трекере и валидных углах.
@@ -181,20 +197,40 @@ fun CameraHudOverlay(
                 }
 
                 if (!expressMode && !captureActive && !importingVideo) {
+                    Text(
+                        text = "Шаг $currentStep из ${steps.size} — Полный 3D-замер",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        CameraAngle.values().forEachIndexed { index, angle ->
-                            val captured = angle in state.capturedAngles
+                        steps.forEachIndexed { index, angle ->
+                            val captured = if (angle == CameraAngle.RIGHT_SIDE) {
+                                state.capturedAngles.any { a -> CameraAngle.isSide(a) }
+                            } else {
+                                angle in state.capturedAngles
+                            }
+                            val selected = if (angle == CameraAngle.RIGHT_SIDE) {
+                                CameraAngle.isSide(state.selectedAngle)
+                            } else {
+                                state.selectedAngle == angle
+                            }
                             FilterChip(
-                                selected = state.selectedAngle == angle,
+                                selected = selected,
                                 onClick = { onSelectAngle(angle) },
                                 label = { Text(if (captured) "${index + 1}. ${angle.label} ✓" else "${index + 1}. ${angle.label}") }
                             )
                         }
+                    }
+                    if (currentStep == 1 && !CameraAngle.isSide(state.selectedAngle)) {
+                        Text(
+                            text = "Встаньте любым удобным боком к камере — трекер сам определит сторону",
+                            style = MaterialTheme.typography.labelSmall
+                        )
                     }
                 }
 

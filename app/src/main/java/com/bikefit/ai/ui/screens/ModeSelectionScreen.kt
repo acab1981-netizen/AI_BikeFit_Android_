@@ -35,7 +35,7 @@ import com.bikefit.ai.ui.ResponsiveScreen
 fun ModeSelectionScreen(
     billing: BillingManager,
     onExpressFit: () -> Unit,
-    onFull4dFit: () -> Unit,
+    onFull3dFit: () -> Unit,
     onArVideo: () -> Unit
 ) {
     var debugFullAccess by remember { mutableStateOf(billing.isPremiumUnlocked()) }
@@ -64,10 +64,10 @@ fun ModeSelectionScreen(
                 onClick = onExpressFit
             )
             ModeCard(
-                title = "Полный 4D-байкфит (4 ракурса)",
-                subtitle = "Детальный анализ с 4 сторон, поиск асимметрии ног и экспорт в PDF",
-                actionText = "Открыть полный режим",
-                onClick = onFull4dFit
+                title = "Полный 3D-замер",
+                subtitle = "Детальный анализ с 3 ракурсами: сбоку, спереди и сзади, поиск асимметрии ног и экспорт в PDF",
+                actionText = "Начать полный замер",
+                onClick = onFull3dFit
             )
             ModeCard(
                 title = "AR-Видео с живыми углами",
