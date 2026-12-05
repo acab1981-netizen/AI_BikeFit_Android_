@@ -405,7 +405,8 @@ class PoseTrackerEngine {
         val kneeRange = (history.maxOf { it.knee.y } - history.minOf { it.knee.y })
         val ankleRangeOk = ankleRange >= torso * if (CameraAngle.isSide(cameraAngle)) MIN_SIDE_ANKLE_RANGE_TORSO_RATIO else MIN_FRONT_REAR_ANKLE_RANGE_TORSO_RATIO
         val kneeRangeOk = kneeRange >= torso * if (CameraAngle.isSide(cameraAngle)) MIN_SIDE_KNEE_RANGE_TORSO_RATIO else (MIN_SIDE_KNEE_RANGE_TORSO_RATIO * 0.6f)
-        return maxShift >= minShift && (ankleRangeOk || kneeRangeOk)
+        val rangeOk = if (CameraAngle.isSide(cameraAngle)) ankleRangeOk else (ankleRangeOk || kneeRangeOk)
+        return maxShift >= minShift && rangeOk
     }
 
 
@@ -615,6 +616,7 @@ class PoseTrackerEngine {
         return sqrt(dx * dx + dy * dy)
     }
 }
+
 
 
 

@@ -224,7 +224,7 @@ class BikeFitViewModel(
         _uiState.value = _uiState.value.copy(rideGoal = goal)
     }
 
-    fun isLevelOk(): Boolean = abs(_uiState.value.currentTiltDegrees) <= 2.0f
+    fun isLevelOk(): Boolean = com.bikefit.ai.sensor.TiltSensor.isLevel(_uiState.value.currentTiltDegrees)
 
     fun startAnalysis(): Boolean {
         val current = _uiState.value
@@ -598,5 +598,6 @@ class BikeFitViewModel(
         spacersHeightMm = 20
     )
 }
+
 
 

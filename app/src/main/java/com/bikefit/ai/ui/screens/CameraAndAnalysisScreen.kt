@@ -79,7 +79,7 @@ fun CameraAndAnalysisScreen(
             isLandscape = isLandscape,
             maxHeight = maxHeight,
             personInFrame = personInFrame,
-            isLevelOk = kotlin.math.abs(state.currentTiltDegrees) <= 2.0f,
+            isLevelOk = com.bikefit.ai.sensor.TiltSensor.isLevel(state.currentTiltDegrees),
             angleHudVisible = angleHudVisible,
             kneeDeg = kneeDeg?.toInt(),
             hipDeg = hipDeg?.toInt(),
@@ -97,4 +97,5 @@ fun CameraAndAnalysisScreen(
         )
     }
 }
+
 

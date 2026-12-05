@@ -279,6 +279,15 @@ class ArVideoRecorder(
         cameraExecutor.shutdown()
     }
 
+    private fun mapPoint(point: PointF, canvasWidth: Int, canvasHeight: Int): PointF {
+        val imgW = imageWidth.toFloat().coerceAtLeast(1f)
+        val imgH = imageHeight.toFloat().coerceAtLeast(1f)
+        val scale = maxOf(canvasWidth / imgW, canvasHeight / imgH) // FILL_CENTER (cover)
+        val dx = (canvasWidth - imgW * scale) / 2f
+        val dy = (canvasHeight - imgH * scale) / 2f
+        return PointF(point.x * scale + dx, point.y * scale + dy)
+    }
+
     private fun drawSidePoseAndHud(
         canvas: android.graphics.Canvas,
         pose: FramePose,
@@ -286,9 +295,7 @@ class ArVideoRecorder(
         canvasHeight: Int,
         locked: Boolean
     ) {
-        val scaleX = canvasWidth.toFloat() / imageWidth
-        val scaleY = canvasHeight.toFloat() / imageHeight
-        fun map(point: PointF) = PointF(point.x * scaleX, point.y * scaleY)
+        fun map(point: PointF) = mapPoint(point, canvasWidth, canvasHeight)
 
         val wrist = map(pose.wrist)
         val elbow = map(pose.elbow)
@@ -330,9 +337,7 @@ class ArVideoRecorder(
         canvasHeight: Int,
         locked: Boolean
     ) {
-        val scaleX = canvasWidth.toFloat() / imageWidth
-        val scaleY = canvasHeight.toFloat() / imageHeight
-        fun map(point: PointF?) = point?.let { PointF(it.x * scaleX, it.y * scaleY) }
+        fun map(point: PointF?) = point?.let { mapPoint(it, canvasWidth, canvasHeight) }
 
         val ls = map(pose.leftShoulder)
         val rs = map(pose.rightShoulder)
@@ -363,3 +368,4 @@ class ArVideoRecorder(
         canvas.drawText("AI BikeFit", 24f, canvasHeight - 24f, smallTextPaint)
     }
 }
+

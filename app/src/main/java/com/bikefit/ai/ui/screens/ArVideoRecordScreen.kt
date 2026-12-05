@@ -132,14 +132,15 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
         }
     }
 
-    val isLevelOk = kotlin.math.abs(tiltDegrees) <= 2f
+        val tiltDeviation = TiltSensor.deviationFromVertical(tiltDegrees)
+    val isLevelOk = TiltSensor.isLevel(tiltDegrees)
     var showAngles by remember { mutableStateOf(true) }
     LaunchedEffect(showAngles) { recorder.showAngles = showAngles }
 
     Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
         Box(Modifier.fillMaxSize()) {
             AndroidView(
-                factory = { ctx -> PreviewView(ctx).also { previewView = it } },
+                factory = { ctx -> PreviewView(ctx).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }.also { previewView = it } },
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -159,9 +160,9 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
                 ) {
                     Text(
                         text = if (isLevelOk) {
-                            "Уровень OK ±2° (${"%.1f".format(tiltDegrees)}°)"
+                            "Уровень OK ±2° (откл. ${"%.1f".format(tiltDeviation)}°)"
                         } else {
-                            "Выровняйте телефон: ${"%.1f".format(tiltDegrees)}° (нужно ±2°)"
+                            "Выровняйте телефон: откл. ${"%.1f".format(tiltDeviation)}° (нужно ±2°)"
                         },
                         color = Color.White,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
@@ -322,3 +323,5 @@ fun ArVideoRecordScreen(onBack: () -> Unit) {
         )
     }
 }
+
+

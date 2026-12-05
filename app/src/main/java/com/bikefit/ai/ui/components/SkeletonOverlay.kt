@@ -37,7 +37,9 @@ fun SkeletonOverlay(
     trackedPose: TrackedSidePose? = null,
     isSideAngle: Boolean = true,
     liveAngleStats: LiveAngleStats? = null,
-    showAngles: Boolean = false
+    showAngles: Boolean = false,
+    rotationDegrees: Int = 0,
+    isFrontCamera: Boolean = false
 ) {
     val trackerState = trackedPose?.state
     val sideAvailable = isSideAngle && trackedPose?.frame != null && trackerState != TrackerState.LOST
@@ -81,23 +83,17 @@ fun SkeletonOverlay(
             }
 
             if (imageWidth <= 0 || imageHeight <= 0) return@Canvas
-            val sourceAspect = imageWidth.toFloat() / imageHeight
-            val targetAspect = size.width / size.height
-            val scaledWidth: Float
-            val scaledHeight: Float
-            if (sourceAspect > targetAspect) {
-                scaledHeight = size.height
-                scaledWidth = size.height * sourceAspect
-            } else {
-                scaledWidth = size.width
-                scaledHeight = size.width / sourceAspect
+            // Координаты от PoseAnalyzer уже в повернутом пространстве (rotation учтён при расчёте imageWidth/imageHeight).
+            val imgW = imageWidth.toFloat()
+            val imgH = imageHeight.toFloat()
+            val scale = maxOf(size.width / imgW, size.height / imgH) // FILL_CENTER (cover)
+            val offsetX = (size.width - imgW * scale) / 2f
+            val offsetY = (size.height - imgH * scale) / 2f
+            fun mapPt(p: android.graphics.PointF): Offset {
+                val x = p.x * scale + offsetX
+                val mappedX = if (isFrontCamera) size.width - x else x
+                return Offset(mappedX, p.y * scale + offsetY)
             }
-            val offsetX = (size.width - scaledWidth) / 2f
-            val offsetY = (size.height - scaledHeight) / 2f
-            fun mapPt(p: android.graphics.PointF) = Offset(
-                offsetX + p.x / imageWidth * scaledWidth,
-                offsetY + p.y / imageHeight * scaledHeight
-            )
 
             // Side skeleton: show in ACQUISITION (dim) and LOCKED (bright).
             if (sideAvailable) {
@@ -260,3 +256,4 @@ fun SkeletonOverlay(
         }
     }
 }
+

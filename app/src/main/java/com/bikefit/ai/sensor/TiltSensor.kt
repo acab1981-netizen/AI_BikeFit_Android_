@@ -1,4 +1,4 @@
-package com.bikefit.ai.sensor
+﻿package com.bikefit.ai.sensor
 
 import android.content.Context
 import android.hardware.Sensor
@@ -116,10 +116,23 @@ class TiltSensor(
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
-    private companion object {
-        const val GRAVITY_ALPHA = 0.08f
-        const val ANGLE_ALPHA = 0.15f
-        const val FLAT_GRAVITY_THRESHOLD = 4.5f
-        const val LEVEL_ERROR_DEGREES = 90f
+    companion object {
+        private const val GRAVITY_ALPHA = 0.08f
+        private const val ANGLE_ALPHA = 0.15f
+        private const val FLAT_GRAVITY_THRESHOLD = 4.5f
+        private const val LEVEL_ERROR_DEGREES = 90f
+
+        /**
+         * Отклонение от вертикального уровня.
+         * Учитываем оба варианта: 0° (устройство уже отдаёт отклонение) и 90° (вертикальный портрет по оси roll).
+         */
+        fun deviationFromVertical(angleDegrees: Float): Float {
+            val a = kotlin.math.abs(angleDegrees)
+            return minOf(a, kotlin.math.abs(a - 90f))
+        }
+
+        fun isLevel(angleDegrees: Float, toleranceDeg: Float = 2f): Boolean =
+            deviationFromVertical(angleDegrees) <= toleranceDeg
     }
 }
+
