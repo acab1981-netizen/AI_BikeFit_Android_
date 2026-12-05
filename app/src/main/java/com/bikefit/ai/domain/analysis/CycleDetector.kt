@@ -118,6 +118,10 @@ class CycleDetector {
     }
 
     /** Sliding min/max/current over the last window (default 4 seconds). */
+    fun resetLiveStats() = synchronized(lock) {
+        angleSamples.clear()
+    }
+
     fun getLiveAngleStats(windowMs: Long = LIVE_STATS_WINDOW_MS): LiveAngleStats? = synchronized(lock) {
         if (angleSamples.isEmpty()) return null
         val lastTs = angleSamples.last().timestampMs

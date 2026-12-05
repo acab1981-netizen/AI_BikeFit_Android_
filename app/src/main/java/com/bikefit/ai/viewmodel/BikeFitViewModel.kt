@@ -182,6 +182,11 @@ class BikeFitViewModel(
         _uiState.value = BikeFitUiState()
     }
 
+    fun resetLiveStats() {
+        cycleDetector.resetLiveStats()
+        _uiState.value = _uiState.value.copy(liveAngleStats = null)
+    }
+
     fun selectAngle(angle: CameraAngle) {
         if (_uiState.value.isRecording || _uiState.value.isCountingDown ||
             _uiState.value.importProgress != null
