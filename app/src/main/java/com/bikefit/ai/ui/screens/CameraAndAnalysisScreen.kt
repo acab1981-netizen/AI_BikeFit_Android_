@@ -15,6 +15,7 @@ import androidx.camera.view.PreviewView
 import com.bikefit.ai.domain.analysis.CameraAngle
 import com.bikefit.ai.domain.math.AngleCalculator
 import com.bikefit.ai.ui.components.CameraHudOverlay
+import com.bikefit.ai.ui.components.KeepScreenOn
 import com.bikefit.ai.ui.components.SkeletonOverlay
 import com.bikefit.ai.viewmodel.BikeFitUiState
 
@@ -32,6 +33,7 @@ fun CameraAndAnalysisScreen(
     onResetLiveStats: () -> Unit = {},
     expressMode: Boolean = false
 ) {
+    KeepScreenOn()
     val sideLockedPose = state.lastTrackedPose?.takeIf { it.isLocked }
     val isSideAngle = state.selectedAngle == CameraAngle.RIGHT_SIDE ||
         state.selectedAngle == CameraAngle.LEFT_SIDE

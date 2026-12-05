@@ -47,6 +47,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.bikefit.ai.camera.ArVideoRecorder
 import com.bikefit.ai.sensor.TiltSensor
+import com.bikefit.ai.ui.components.KeepScreenOn
 import com.bikefit.ai.voice.VoiceAssistant
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -54,6 +55,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun ArVideoRecordScreen(onBack: () -> Unit) {
+    KeepScreenOn()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
