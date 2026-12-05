@@ -1,4 +1,4 @@
-package ru.ai_bikefit_
+package com.bikefit.ai
 
 import org.junit.Test
 

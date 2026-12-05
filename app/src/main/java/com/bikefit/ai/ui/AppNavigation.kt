@@ -178,6 +178,7 @@ fun MainScreen(
 
             when (screen) {
                 AppScreen.HOME -> ModeSelectionScreen(
+                    billing = billing,
                     onExpressFit = { expressMode = true; screen = AppScreen.EXPRESS_INPUT },
                     onFull4dFit = { expressMode = false; screen = AppScreen.INPUT },
                     onArVideo = { expressMode = false; screen = AppScreen.AR_VIDEO }

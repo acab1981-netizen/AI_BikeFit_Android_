@@ -18,6 +18,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
+import com.bikefit.ai.BuildConfig
 import com.bikefit.ai.billing.BillingManager
 import com.bikefit.ai.camera.PoseAnalyzer
 import com.bikefit.ai.camera.VideoPoseProcessor
@@ -67,7 +68,8 @@ class MainActivity : ComponentActivity() {
         settings = SettingsDataStore(this)
         voice = VoiceAssistant(this)
         billing = BillingManager()
-        billing.enableFullAccessForTesting() // тестовый режим: полный доступ без платного замера
+        // Полный доступ по умолчанию включён только в debug; в release работает RuStore/ключ.
+        if (BuildConfig.DEBUG) billing.setDebugFullAccess(true)
 
         viewModel = ViewModelProvider(this, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")

@@ -30,7 +30,13 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
+}
+
+// Room: экспорт схемы нужен для безопасных миграций при обновлении через RuStore.
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 kotlin {
