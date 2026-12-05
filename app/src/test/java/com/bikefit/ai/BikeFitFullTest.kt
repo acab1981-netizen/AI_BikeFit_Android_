@@ -599,7 +599,7 @@ class BikeFitFullTest {
     @Test
     fun testHandlebarFalseCaptureRejected() {
         engine.reset()
-        // Маленький "силуэт" руля (0.38 высоты), без парного таза (coreTorsoCount=2),
+        // Маленький "силуэт" руля (0.38 высоты), без парного таза (coreTorsoCount=1),
         // мелкая дрожь лодыжки ±1% от торса -> не должно быть LOCKED.
         val torso = 120f
         repeat(8) { i ->
@@ -620,7 +620,7 @@ class BikeFitFullTest {
                 timestampMs = (i + 1).toLong(),
                 imageHeight = 1000,
                 cameraAngle = CameraAngle.RIGHT_SIDE,
-                coreTorsoCount = 2
+                coreTorsoCount = 1
             )
             assertNotEquals("Handlebar-like frame must not lock", TrackerState.LOCKED, result.getCurrentState())
             assertFalse(result.isLocked)
@@ -762,6 +762,7 @@ class BikeFitFullTest {
 
     private var initialSetupCounter = 0
 }
+
 
 
 

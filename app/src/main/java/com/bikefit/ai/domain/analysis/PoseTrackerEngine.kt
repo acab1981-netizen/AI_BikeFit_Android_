@@ -11,20 +11,20 @@ class PoseTrackerEngine {
     enum class Side { LEFT, RIGHT }
 
     companion object {
-        const val ACQUISITION_CONFIDENCE = 0.78f
-        const val LOCKED_CONFIDENCE = 0.45f
-        const val CORE_TORSO_CONFIDENCE = 0.65f
+        const val ACQUISITION_CONFIDENCE = 0.55f
+        const val LOCKED_CONFIDENCE = 0.50f
+        const val CORE_TORSO_CONFIDENCE = 0.55f
         private const val GRACE_PERIOD_MS = 400L
         private const val MIN_ACQUISITION_FRAMES = 5
         private const val MIN_ACQUISITION_MOTION_TORSO_RATIO = 0.08f
-        private const val MIN_SIDE_ANKLE_RANGE_TORSO_RATIO = 0.14f
-        private const val MIN_SIDE_KNEE_RANGE_TORSO_RATIO = 0.12f
-        private const val MIN_FRONT_REAR_ANKLE_RANGE_TORSO_RATIO = 0.06f
+        private const val MIN_SIDE_ANKLE_RANGE_TORSO_RATIO = 0.06f
+        private const val MIN_SIDE_KNEE_RANGE_TORSO_RATIO = 0.05f
+        private const val MIN_FRONT_REAR_ANKLE_RANGE_TORSO_RATIO = 0.03f
         private const val SIDE_DEPTH_MARGIN = 0.05f
-        private const val SIDE_MIN_SILHOUETTE = 0.48f
-        private const val SIDE_MAX_SILHOUETTE = 0.95f
-        private const val FRONT_REAR_MIN_SILHOUETTE = 0.30f
-        private const val FRONT_REAR_MAX_SILHOUETTE = 0.95f
+        private const val SIDE_MIN_SILHOUETTE = 0.28f
+        private const val SIDE_MAX_SILHOUETTE = 0.96f
+        private const val FRONT_REAR_MIN_SILHOUETTE = 0.28f
+        private const val FRONT_REAR_MAX_SILHOUETTE = 0.96f
     }
 
     var lockedSide: Side? = null
@@ -292,7 +292,7 @@ class PoseTrackerEngine {
             confidence.ankle < ACQUISITION_CONFIDENCE
         ) return false
 
-        if (coreTorsoCount < 3) return false
+        if (coreTorsoCount < 2) return false
         if (!passesHeadOrRearShoulderCheck(frame, confidence, cameraAngle, hasBothShoulders, shoulderYDiffRatio, ACQUISITION_CONFIDENCE)) return false
 
         return passesAnatomyAndSilhouette(frame, confidence, imageHeight, ACQUISITION_CONFIDENCE, cameraAngle)
@@ -309,7 +309,7 @@ class PoseTrackerEngine {
     ): Boolean {
         if (confidence.knee < LOCKED_CONFIDENCE || confidence.ankle < LOCKED_CONFIDENCE) return false
         if (confidence.shoulder < LOCKED_CONFIDENCE || confidence.hip < LOCKED_CONFIDENCE) return false
-        if (coreTorsoCount < 3) return false
+        if (coreTorsoCount < 2) return false
         if (!passesHeadOrRearShoulderCheck(frame, confidence, cameraAngle, hasBothShoulders, shoulderYDiffRatio, LOCKED_CONFIDENCE)) return false
 
         if (!passesAnatomyAndSilhouette(frame, confidence, imageHeight, LOCKED_CONFIDENCE, cameraAngle)) return false
@@ -403,9 +403,11 @@ class PoseTrackerEngine {
 
         val ankleRange = (history.maxOf { it.ankle.y } - history.minOf { it.ankle.y })
         val kneeRange = (history.maxOf { it.knee.y } - history.minOf { it.knee.y })
-        val ankleRangeOk = ankleRange >= torso * if (CameraAngle.isSide(cameraAngle)) MIN_SIDE_ANKLE_RANGE_TORSO_RATIO else MIN_FRONT_REAR_ANKLE_RANGE_TORSO_RATIO
+        val ankleRangeX = (history.maxOf { it.ankle.x } - history.minOf { it.ankle.x })
+        val ankleRangeYOk = ankleRange >= torso * if (CameraAngle.isSide(cameraAngle)) MIN_SIDE_ANKLE_RANGE_TORSO_RATIO else MIN_FRONT_REAR_ANKLE_RANGE_TORSO_RATIO
+        val ankleRangeXOk = ankleRangeX >= torso * 0.05f
         val kneeRangeOk = kneeRange >= torso * if (CameraAngle.isSide(cameraAngle)) MIN_SIDE_KNEE_RANGE_TORSO_RATIO else (MIN_SIDE_KNEE_RANGE_TORSO_RATIO * 0.6f)
-        val rangeOk = if (CameraAngle.isSide(cameraAngle)) ankleRangeOk else (ankleRangeOk || kneeRangeOk)
+        val rangeOk = if (CameraAngle.isSide(cameraAngle)) (ankleRangeYOk || ankleRangeXOk) else (ankleRangeYOk || ankleRangeXOk || kneeRangeOk)
         return maxShift >= minShift && rangeOk
     }
 
@@ -538,15 +540,19 @@ class PoseTrackerEngine {
 
         val torso = dist(avgPoint(last.leftShoulder, last.rightShoulder), avgPoint(last.leftHip, last.rightHip)).coerceAtLeast(1f)
         val minShift = torso * MIN_ACQUISITION_MOTION_TORSO_RATIO
-        val ankleRange = max(
+        val ankleRangeY = max(
             (frontRearHistory.maxOf { it.leftAnkle.y } - frontRearHistory.minOf { it.leftAnkle.y }),
             (frontRearHistory.maxOf { it.rightAnkle.y } - frontRearHistory.minOf { it.rightAnkle.y })
+        )
+        val ankleRangeX = max(
+            (frontRearHistory.maxOf { it.leftAnkle.x } - frontRearHistory.minOf { it.leftAnkle.x }),
+            (frontRearHistory.maxOf { it.rightAnkle.x } - frontRearHistory.minOf { it.rightAnkle.x })
         )
         val kneeRange = max(
             ((frontRearHistory.mapNotNull { it.leftKnee?.y }.maxOrNull() ?: 0f) - (frontRearHistory.mapNotNull { it.leftKnee?.y }.minOrNull() ?: 0f)),
             ((frontRearHistory.mapNotNull { it.rightKnee?.y }.maxOrNull() ?: 0f) - (frontRearHistory.mapNotNull { it.rightKnee?.y }.minOrNull() ?: 0f))
         )
-        val ankleRangeOk = ankleRange >= torso * MIN_FRONT_REAR_ANKLE_RANGE_TORSO_RATIO
+        val ankleRangeOk = ankleRangeY >= torso * MIN_FRONT_REAR_ANKLE_RANGE_TORSO_RATIO || ankleRangeX >= torso * 0.05f
         val kneeRangeOk = kneeRange >= torso * (MIN_FRONT_REAR_ANKLE_RANGE_TORSO_RATIO * 0.8f)
         return maxShift >= minShift && (ankleRangeOk || kneeRangeOk)
     }
@@ -616,6 +622,7 @@ class PoseTrackerEngine {
         return sqrt(dx * dx + dy * dy)
     }
 }
+
 
 
 

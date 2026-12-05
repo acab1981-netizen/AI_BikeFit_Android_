@@ -38,7 +38,9 @@ fun CameraAndAnalysisScreen(
     val sideLockedPose = state.lastTrackedPose?.takeIf { it.isLocked }
     val isSideAngle = state.selectedAngle == CameraAngle.RIGHT_SIDE ||
         state.selectedAngle == CameraAngle.LEFT_SIDE
-    val personInFrame = if (isSideAngle) sideLockedPose != null else state.lastFrontRearPose != null
+    val hasSidePose = state.lastTrackedPose?.frame != null &&
+        state.lastTrackedPose?.state != com.bikefit.ai.domain.analysis.TrackerState.LOST
+    val personInFrame = if (isSideAngle) hasSidePose else state.lastFrontRearPose != null
     val livePose = sideLockedPose?.frame
     val kneeDeg = livePose?.let { AngleCalculator.calculateAngle(it.hip, it.knee, it.ankle) }
     val hipDeg = livePose?.let { AngleCalculator.calculateAngle(it.shoulder, it.hip, it.knee) }
@@ -97,5 +99,6 @@ fun CameraAndAnalysisScreen(
         )
     }
 }
+
 
 
